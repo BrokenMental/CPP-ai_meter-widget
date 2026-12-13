@@ -107,11 +107,10 @@ class Widget : Window {
         var logo=Text("AI Meter",12,muted);
         logo.FontWeight=FontWeights.SemiBold;
         var title=new StackPanel {Orientation=Orientation.Horizontal};
-        updated.Margin=new Thickness(7,1,0,0);
-        updated.ToolTip="최근 조회 시각";
         title.Children.Add(logo);
-        title.Children.Add(updated);
-        title.Children.Add(ActionLink("↻","새로 고침",UpdateAll));
+        ConfigureMetricButton();
+        metricButton.Margin=new Thickness(10,0,0,0);
+        title.Children.Add(metricButton);
         var head=Pair(title,links);
         head.Background=Brushes.Transparent;
         head.MouseLeftButtonDown+=(s,e)=>{if(e.ClickCount==2)Toggle();else {DragMove();Save();}};
@@ -134,6 +133,29 @@ class Widget : Window {
         SizeChanged+=delegate {if(Top>=area.Top && Top<area.Bottom && Left>=area.Left && Left<area.Right)
             Top=Math.Min(Top,area.Bottom-ActualHeight);};
         Draw();
+    }
+    void ConfigureMetricButton() {
+        var caption=new StackPanel {Orientation=Orientation.Horizontal};
+        caption.Children.Add(metric);
+        var swap=Text("⇄",12,white);
+        swap.FontFamily=new FontFamily("Segoe UI Symbol");
+        swap.Margin=new Thickness(3,0,0,0);
+        caption.Children.Add(swap);
+        metricButton.Content=caption;
+        metricButton.HorizontalAlignment=HorizontalAlignment.Left;
+        metricButton.Cursor=System.Windows.Input.Cursors.Hand;
+        metricButton.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(@"
+            <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
+              <Border Name='HitArea' Background='Transparent' CornerRadius='4' Padding='1,0'>
+                <ContentPresenter VerticalAlignment='Center' HorizontalAlignment='Center'/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property='IsMouseOver' Value='True'>
+                  <Setter TargetName='HitArea' Property='Background' Value='#444444'/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>");
+        metricButton.Click+=delegate {SetMetric(!used);};
     }
     FrameworkElement Footer(string[] settings) {
         var slider=new Slider {Minimum=0,Maximum=80,TickFrequency=1,IsSnapToTickEnabled=true,
@@ -173,73 +195,96 @@ class Widget : Window {
             saveDelay.Stop();
             saveDelay.Start();
         };
-        var bar=new Grid {Margin=new Thickness(3,6,3,0)};
-        var caption=new StackPanel {Orientation=Orientation.Horizontal};
-        caption.Children.Add(metric);
-        var swap=Text("⇄",12,white);
-        swap.FontFamily=new FontFamily("Segoe UI Symbol");
-        swap.Margin=new Thickness(3,0,0,0);
-        caption.Children.Add(swap);
-        metricButton.Content=caption;
-        metricButton.HorizontalAlignment=HorizontalAlignment.Left;
-        metricButton.Cursor=System.Windows.Input.Cursors.Hand;
-        metricButton.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(@"
-            <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
-              <Border Name='HitArea' Background='Transparent' CornerRadius='4' Padding='1,0'>
-                <ContentPresenter VerticalAlignment='Center'/>
-              </Border>
-              <ControlTemplate.Triggers>
-                <Trigger Property='IsMouseOver' Value='True'>
-                  <Setter TargetName='HitArea' Property='Background' Value='#444444'/>
-                </Trigger>
-              </ControlTemplate.Triggers>
-            </ControlTemplate>");
-        metricButton.Click+=delegate {SetMetric(!used);};
-        bar.Children.Add(metricButton);
-        var control=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,
+        var control=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Left,
             ToolTip="위젯 투명도 (0~80%)"};
-        control.Children.Add(Text("◐",12,muted));
         control.Children.Add(slider);
         control.Children.Add(value);
-        bar.Children.Add(control);
+        var queries=new StackPanel {Orientation=Orientation.Horizontal};
         var interval=Text(poll.Interval.TotalMinutes+"분마다",11,muted);
-        interval.HorizontalAlignment=HorizontalAlignment.Right;
         interval.ToolTip="자동 새로 고침 간격";
-        bar.Children.Add(interval);
+        updated.Margin=new Thickness(8,0,0,0);
+        updated.ToolTip="최근 조회 시각";
+        var refresh=new Button {Content="↻",FontSize=16,Foreground=Ink(white),Width=23,
+            Cursor=System.Windows.Input.Cursors.Hand,ToolTip="새로 고침",Template=metricButton.Template};
+        System.Windows.Automation.AutomationProperties.SetName(refresh,"새로 고침");
+        refresh.Click+=delegate {UpdateAll();};
+        queries.Children.Add(interval);
+        queries.Children.Add(updated);
+        queries.Children.Add(refresh);
+        var bar=Pair(control,queries);
+        bar.Margin=new Thickness(3,6,0,0);
+        bar.SizeChanged+=delegate {slider.Width=bar.ActualWidth<250?56:80;};
         return bar;
     }
-    void OpenSettings() {
-        var panel=new StackPanel {Margin=new Thickness(22)};
-        var dialog=new Window {
-            Title="AI Meter 설정",Owner=this,ShowInTaskbar=false,Topmost=true,
-            WindowStartupLocation=WindowStartupLocation.CenterOwner,Width=304,
-            SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
-            Background=Ink(surface),Content=panel,FontFamily=FontFamily
-        };
-        panel.Children.Add(Text("표시 기준",13,bright));
-        var options=new StackPanel {Orientation=Orientation.Horizontal,Margin=new Thickness(0,12,0,20)};
-        foreach(bool showUsed in new[]{false,true}) {
-            var option=new RadioButton {Content=showUsed?"사용률":"잔여율",IsChecked=used==showUsed,
-                Foreground=Ink(white),Margin=new Thickness(0,0,26,0)};
-            options.Children.Add(option);
-            option.Click+=delegate {SetMetric(showUsed);};
+    const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string StartupName="AiMeter";
+    static readonly string StartupCommand="\""+System.Reflection.Assembly.GetExecutingAssembly().Location+"\"";
+
+    static bool StartupRegistration(string path,bool? enabled) {
+        using(var key=enabled.HasValue ? Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path)
+                                     : Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path)) {
+            if(key==null) return false;
+            object existing=key.GetValue(StartupName);
+            if(existing!=null && !String.Equals(existing as string,StartupCommand,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("다른 경로의 AiMeter 시작 항목이 이미 있습니다.");
+            if(enabled==true) key.SetValue(StartupName,StartupCommand);
+            if(enabled==false) key.DeleteValue(StartupName,false);
+            return key.GetValue(StartupName)!=null;
         }
-        panel.Children.Add(options);
-        panel.Children.Add(Text("AI 연결",13,bright));
+    }
+    static void ConfigureStartup(Window dialog,CheckBox startup) {
+        try {startup.IsChecked=StartupRegistration(RunKey,null);}
+        catch(Exception ex) {
+            startup.IsEnabled=false;
+            startup.Tag="시작 항목을 확인할 수 없습니다";
+            startup.ToolTip=ex.Message;
+        }
+        startup.Click+=delegate {
+            bool requested=startup.IsChecked==true;
+            try {startup.IsChecked=StartupRegistration(RunKey,requested);}
+            catch(Exception ex) {
+                startup.IsChecked=!requested;
+                MessageBox.Show(dialog,"자동 실행 설정을 변경하지 못했습니다.\n"+ex.Message,
+                    "AI Meter",MessageBoxButton.OK,MessageBoxImage.Warning);
+            }
+        };
+    }
+    void OpenSettings() {
+        Window dialog;
+        using(var stream=typeof(Widget).Assembly.GetManifestResourceStream("Settings.xaml"))
+            dialog=(Window)System.Windows.Markup.XamlReader.Load(stream);
+        dialog.Owner=this;
+        dialog.MaxHeight=SystemParameters.WorkArea.Height-24;
+        ((Button)dialog.FindName("CloseButton")).Template=metricButton.Template;
+        ((Grid)dialog.FindName("Header")).MouseLeftButtonDown+=delegate {dialog.DragMove();};
+        ConfigureStartup(dialog,(CheckBox)dialog.FindName("Startup"));
+        var remaining=(RadioButton)dialog.FindName("Remaining");
+        var usage=(RadioButton)dialog.FindName("Used");
+        remaining.IsChecked=!used;
+        usage.IsChecked=used;
+        remaining.Click+=delegate {SetMetric(false);};
+        usage.Click+=delegate {SetMetric(true);};
+        var hints=new Dictionary<string,string> {
+            {"Codex","Codex CLI 로그인 · 사용 한도"},
+            {"Antigravity","agy 로그인 · 모델 그룹별 한도"},
+            {"Claude Code","상태 표시줄 연동 · 사용 한도"},
+            {"OpenRouter","API 키 · 크레딧 잔액"},
+            {"DeepSeek","API 키 · 통화별 잔액"},
+            {"Custom","custom.json · 직접 연결"}
+        };
+        var count=(TextBlock)dialog.FindName("Count");
+        Action updateCount=delegate {count.Text=states.Count+" / "+Meter.Sources.Length+" 선택";};
+        updateCount();
+        var sources=(StackPanel)dialog.FindName("Sources");
         foreach(string source in Meter.Sources) {
-            var item=new CheckBox {Content=source,IsChecked=states.ContainsKey(source),
-                Foreground=Ink(white),Margin=new Thickness(0,12,0,0)};
+            var item=new CheckBox {Content=source,IsChecked=states.ContainsKey(source),Tag=hints[source]};
             item.Click+=delegate {
                 if(item.IsChecked==true) {states[source]=new State();Refresh(source);}
                 else states.Remove(source);
-                Draw();Save();
+                updateCount();Draw();Save();
             };
-            panel.Children.Add(item);
+            sources.Children.Add(item);
         }
-        var close=new Button {Content="닫기",IsCancel=true,Padding=new Thickness(14,4,14,4)};
-        var footer=Pair(Text("변경 즉시 저장됩니다",11,muted),close);
-        footer.Margin=new Thickness(0,22,0,0);
-        panel.Children.Add(footer);
         dialog.ShowDialog();
     }
     void Menu(string label,Action act) {
