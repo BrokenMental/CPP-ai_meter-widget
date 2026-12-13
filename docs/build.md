@@ -1,0 +1,20 @@
+# 빌드와 테스트
+
+[AI Meter 사용 안내](../README.md)
+
+배포용 ZIP은 프로젝트 루트에서 `.\build.ps1 -Package`로 생성한다. 빌드와 테스트가 끝나면 두 실행 파일과 Claude Code 연동 스크립트 `claude-status.ps1`을 `bin\AiMeterWidget-win-x64.zip`에 담고 압축된 각 파일의 SHA-256을 빌드 결과와 비교한다. 검증이 끝나면 기존 ZIP을 `bin\build\previous.zip`에 한 개만 백업하고 새 ZIP으로 교체한다. 테스트 실행 파일과 리소스 중간 파일은 `bin\build`에 분리한다.
+
+기본 위젯은 C++ Win32로 구현했다. 트레이와 실행 파일용 아이콘은 `assets/AiMeterWidget.ico`에서 두 실행 파일에 포함한다. 아이콘 디자인을 수정할 때만 Windows PowerShell에서 `powershell.exe -STA -File .\assets\make-icon.ps1`을 실행한 뒤 다시 빌드한다. 실행에는 컴파일러가 필요 없다. 소스 빌드는 프로젝트 루트 PowerShell에서 진행한다. 최초 한 번 setup-compiler.ps1을 실행하면 [LLVM-MinGW 공식 배포본](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202)을 bin 아래에 내려받아 SHA-256 검증 후 압축을 푼다. 시스템 PATH는 변경하지 않는다. 다시 빌드하기 전 실행 중인 위젯을 종료한다. 기존 버전만 빌드하려면 build.ps1에 -FormsOnly를 지정한다.
+
+~~~powershell
+.\setup-compiler.ps1
+.\build.ps1
+.\bin\AiMeterWidget.exe
+~~~
+
+빌드 시 파서, 네이티브 조회 일정, 데이터 처리, 레이아웃과 툴팁 테스트를 실행한다. 빌드 후 별도 테스트 창에서 표시 전환, 트레이 복원과 설정 전달을 점검하려면 Windows PowerShell에서 다음 명령을 실행한다. 첫 명령은 네이티브, 둘째는 기존 버전 테스트다. 예제 수치를 사용하며 두 화면의 PNG를 bin\build\previews에 덮어써서 보관한다.
+
+~~~powershell
+powershell.exe -NoProfile -STA -File .\test-native.ps1
+powershell.exe -NoProfile -STA -File .\test-widget.ps1
+~~~
