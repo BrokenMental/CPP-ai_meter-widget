@@ -21,6 +21,7 @@ sealed class Widget : Form {
     }
     readonly Dictionary<string,State> states=new Dictionary<string,State>();
     readonly System.Threading.SemaphoreSlim cliSlot=new System.Threading.SemaphoreSlim(1,1);
+    readonly string[] nativeIntervals;
     readonly string config=Path.Combine(Meter.Home,"widget.txt");
     readonly Timer poll=new Timer {Interval=180000};
     readonly Timer clock=new Timer {Interval=30000};
@@ -104,6 +105,7 @@ sealed class Widget : Form {
         using(var g=CreateGraphics()) dpi=g.DpiX/96f;
         Directory.CreateDirectory(Meter.Home);
         var lines=File.Exists(config)?File.ReadAllLines(config):new[]{"Codex","Antigravity"};
+        nativeIntervals=lines.Where(line=>line.StartsWith("interval.",StringComparison.Ordinal)).ToArray();
         foreach(var k in Meter.Sources.Where(lines.Contains)) states[k]=new State();
         mini=lines.Contains("mini");used=lines.Contains("used");weight=used?1:0;
         var saved=lines.FirstOrDefault(s=>s.StartsWith("transparency="));
@@ -233,6 +235,7 @@ sealed class Widget : Form {
     void Save() {
         var lines=new List<string>{(Left/dpi).ToString(),(Top/dpi).ToString(),"transparency="+transparency};
         lines.AddRange(states.Keys);
+        lines.AddRange(nativeIntervals);
         if(mini) lines.Add("mini");
         if(used) lines.Add("used");
         try {File.WriteAllLines(config,lines);} catch(IOException) {} catch(UnauthorizedAccessException) {}

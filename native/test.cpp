@@ -38,32 +38,38 @@ int main() {
     assert(!s.accept(L"time\t202\nrow\tGemini\t5h\t100\t4001\t0\t",202));
     assert(s.rows.front().reset==4001);
     assert(s.accept(L"time\t203\nrow\tGemini\t5h\t99.99\t4001\t0\t",203));
-    Schedule p;
-    for(int expected:{3,6,12,15,15}) {
-        p.finish(100,false,0);
-        assert(p.minutes()==expected && p.due==100+60*expected);
-    }
-    p.finish(100,false,200);
-    assert(p.due==202);
-    p.finish(100,true,0);
-    assert(p.minutes()==3);
     PauseState pause;
     pause.hidden=true;assert(pause.paused());
     pause.hidden=false;pause.locked=true;assert(pause.paused());
     pause.suspended=true;pause.locked=false;assert(pause.paused());
     pause.suspended=false;assert(!pause.paused());
     ProviderPlan codex,agy;
-    codex.watching=agy.watching=true;
-    codex.finish(100,true,false,true,0);
-    agy.finish(100,true,false,true,0);
-    assert(codex.due()==1000 && agy.due()==1000);
-    assert(codex.activity(400) && codex.due()==412 && agy.due()==1000);
-    assert(!codex.activity(405) && codex.due()==412);
-    codex.finish(413,false,false,false,0);
-    assert(codex.activity(414) && codex.due()==593 && codex.lastDirect==100);
-    codex.finish(594,false,false,false,640);
-    assert(codex.due()==654);
-    assert(!codex.activity(620));
+    codex.lastActivity=agy.lastActivity=100;
+    for(int m:intervals) {
+        codex.interval(m);
+        codex.finish(100,true);
+        assert(codex.next==100+60*m && codex.due(codex.next));
+        assert(!codex.due(codex.next-1));
+    }
+    codex.interval(6);
+    assert(codex.minutes==15 && agy.minutes==3);
+    agy.finish(100,true);
+    assert(agy.due(1899) && !agy.due(1900) && agy.idle(1900));
+    assert(codex.activity(1900) && codex.next==1912 && agy.idle(1900));
+    codex.interval(1);
+    assert(!codex.activity(1910) && codex.next==1912);
+    codex.finish(1914,false);
+    assert(codex.next==1974 && codex.lastDirect==100);
+    assert(!codex.activity(1920) && codex.next==1974);
+    codex.finish(3710,true);
+    assert(codex.deadline()==3720 && codex.idle(3720));
+    agy.finish(3800,true);
+    assert(agy.idle(3800));
+    assert(FileWatch::localMask(L"widget.txt")==0);
+    assert(FileWatch::localMask(L"claude.json")==4);
+    assert(FileWatch::localMask(L"openrouter.activity")==8);
+    assert(FileWatch::localMask(L"deepseek.activity")==16);
+    assert(FileWatch::localMask(L"custom.json")==32);
     Source snapshot(L"Codex");
     snapshot.accept(L"time\t210\nrow\tGemini\t5h\t99\t4001\t1\t",215);
     assert(freshSnapshot(s,snapshot,215));

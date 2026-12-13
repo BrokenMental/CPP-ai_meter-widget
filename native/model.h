@@ -91,42 +91,32 @@ struct PauseState {
     bool hidden=false,locked=false,suspended=false;
     bool paused() const {return hidden || locked || suspended;}
 };
-struct Schedule {
-    int unchanged=0;
-    time_t due=0;
-    int minutes() const {return unchanged<2?3:unchanged==2?6:unchanged==3?12:15;}
-    void finish(time_t now,bool changed,time_t reset) {
-        unchanged=changed?0:min(4,unchanged+1);
-        due=now+60*minutes();
-        if(reset>now) due=min(due,max(now+60,reset+2));
-    }
-};
-
-// An activity notification advances only its own provider. More writes in
-// the same burst must not keep pushing the deadline back.
+constexpr int intervals[]={1,3,5,10,15};
 struct ProviderPlan {
-    Schedule fallback;
-    time_t signal=0, lastAttempt=0, lastDirect=0, lastActivityRead=0;
-    bool watching=false;
-    time_t due() const {
-        return signal ? min(signal,fallback.due) : fallback.due;
+    int minutes=3;
+    time_t lastActivity=0,lastAttempt=0,lastDirect=0,next=0;
+    bool watching=false,waking=false;
+    bool idle(time_t now) const {return now>=lastActivity+1800;}
+    bool due(time_t now) const {return !idle(now) && next<=now;}
+    time_t deadline() const {return min(next,lastActivity+1800);}
+    void interval(int value) {
+        for(int m:intervals) if(m==value) {
+            minutes=m;
+            if(lastAttempt && !waking) next=lastAttempt+60*m;
+        }
     }
+    // Only waking from idle advances a poll. Bursts never postpone it.
     bool activity(time_t now) {
-        if(signal || !lastAttempt || fallback.due<=now+12) return false;
-        signal=max(now+12,lastActivityRead+180);
-        if(signal>=fallback.due) {signal=0;return false;}
-        return true;
+        bool resume=idle(now);
+        lastActivity=now;
+        if(resume) {next=now+12;waking=true;}
+        return resume;
     }
-    void finish(time_t now,bool changed,bool failed,bool direct,time_t reset) {
-        if(signal) lastActivityRead=now;
+    void finish(time_t now,bool direct) {
         lastAttempt=now;
         if(direct) lastDirect=now;
-        signal=0;
-        fallback.finish(now,changed || failed,reset);
-        if(watching && !failed) {
-            fallback.due=lastDirect+900;
-            if(reset>now) fallback.due=min(fallback.due,max(now+60,reset+2));
-        }
+        next=now+60*minutes;
+        waking=false;
     }
 };
 inline wstring until(time_t reset,time_t now) {
