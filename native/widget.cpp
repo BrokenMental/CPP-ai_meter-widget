@@ -10,6 +10,7 @@
 #include <climits>
 #include "model.h"
 #include "child.h"
+#include "activity.h"
 
 namespace {
 constexpr UINT Tray=WM_APP+1;
@@ -33,12 +34,14 @@ int startX=INT_MIN,startY=INT_MIN;
 double weight=0,from=0;
 ULONGLONG motionStart=0;
 bool moving=false;
-Schedule schedule;
+PauseState schedule;
 Child worker,dialog;
 std::array<Source,6> sources={Source(L"Codex"),Source(L"Antigravity"),Source(L"Claude Code"),
                              Source(L"OpenRouter"),Source(L"DeepSeek"),Source(L"Custom")};
 int current=-1;
-bool changed=false;
+std::array<ProviderPlan,6> plans{};
+FileWatch watches[3];
+bool localRead=false,manual=false;
 time_t lastQuery=0;
 UINT pending=0;
 bool discard=false,readingAgy=false;
@@ -215,7 +218,12 @@ void paintAll() {
     box(21,bottom-1,rail,3,RGB(97,97,97),2);
     box(17+rail*transparency/80,bottom-4,9,9,gray,5);
     label((to_wstring(transparency)+L"%").c_str(),rail+26,bottom-10,32,20,0,muted,DT_RIGHT);
-    label((to_wstring(schedule.minutes())+L"분마다").c_str(),width-135,bottom-10,50,20,0,muted,DT_RIGHT);
+    int interval=15;
+    for(size_t i=0;i<sources.size();i++) if(sources[i].selected) {
+        auto& p=plans[i];
+        interval=min(interval,p.signal?3:p.watching && sources[i].error.empty()?15:p.fallback.minutes());
+    }
+    label((to_wstring(interval)+L"분마다").c_str(),width-135,bottom-10,50,20,0,muted,DT_RIGHT);
     label(localTime(lastQuery).c_str(),width-79,bottom-10,35,20,0,muted,DT_RIGHT);
     label(L"↻",width-42,bottom-13,30,26,4,white,DT_CENTER);
     int saved=SaveDC(buffer.dc);
@@ -235,7 +243,12 @@ void paintAll() {
         if(s.dataTime && lastQuery-s.dataTime>=180) status+=localTime(s.dataTime);
         if(current==int(i) || (pending & (1u<<i))) status=L"조회 중…";
         label(status.c_str(),131,top,width-156,19,0,muted,DT_RIGHT);
-        if(s.dataTime) hits.push_back({{25,top,width-25,top+19},L"데이터 시각  "+localTime(s.dataTime,true)});
+        if(s.dataTime) {
+            wstring detail=L"데이터 시각  "+localTime(s.dataTime,true);
+            if(plans[i].watching) detail+=L"  ·  활동 감지 중";
+            if(plans[i].due()) detail+=L"  ·  다음 조회 "+localTime(plans[i].due());
+            hits.push_back({{25,top,width-25,top+19},detail});
+        }
         top+=19;
         if(!s.error.empty()) {
             label((s.error+(s.rows.empty()?L"":L" · 이전 값")).c_str(),25,top,width-50,16,0,RGB(255,175,131));
@@ -308,22 +321,47 @@ void armClock() {
     }
     if(wait!=LLONG_MAX) SetTimer(win,Clock,UINT(wait*1000),nullptr);
 }
-void beginPoll();
+void beginPoll(bool force=true);
+void updateWatches() {
+    if(testing) return;
+    bool enabled=!schedule.paused();
+    if(enabled && sources[0].selected) {
+        auto home=env(L"CODEX_HOME");
+        if(home.empty()) home=env(L"USERPROFILE")+L"\\.codex";
+        plans[0].watching=watches[0].start(home+L"\\sessions",FileWatch::Sessions);
+    } else watches[0].stop();
+    if(enabled && sources[1].selected) {
+        auto home=env(L"USERPROFILE")+L"\\.gemini\\antigravity-cli";
+        plans[1].watching=watches[1].start(home,FileWatch::History);
+        watches[2].start(home+L"\\conversations",FileWatch::Conversations);
+    } else {watches[1].stop();watches[2].stop();}
+}
 void armPoll() {
     KillTimer(win,Poll);
     if(schedule.paused() || testing || current>=0) return;
-    if(std::none_of(sources.begin(),sources.end(),[](auto& s){return s.selected;})) return;
-    auto wait=schedule.due-time(nullptr);
-    if(wait<=0) beginPoll();
+    time_t next=LLONG_MAX;
+    for(size_t i=0;i<sources.size();i++) if(sources[i].selected) next=min(next,plans[i].due());
+    if(next==LLONG_MAX) return;
+    auto wait=next-time(nullptr);
+    if(wait<=0) beginPoll(false);
     else SetTimer(win,Poll,UINT(min<time_t>(wait,900)*1000),nullptr);
 }
-void finishBatch() {
+void onActivity(int index) {
+    bool hit=watches[index].consume();
+    int i=index==0?0:1;
+    auto now=time(nullptr);
+    if(!watches[index].io.hEvent && index<2) plans[i].watching=false;
+    if(!hit || schedule.paused() || !sources[i].selected || current==i || (pending&(1u<<i))) return;
+    // agy usage can touch its databases on shutdown. Ignore its own notifications.
+    if(index==2 && now-plans[i].lastAttempt<10) return;
+    if(plans[i].activity(now)) {armPoll();invalidate();}
+}
+void finishSource(int i,bool changed,bool direct) {
     time_t now=time(nullptr),reset=0;
-    for(auto& s:sources) if(s.selected) for(auto& r:s.rows)
+    auto& s=sources[i];
+    for(auto& r:s.rows)
         if(r.reset>now && (!reset || r.reset<reset)) reset=r.reset;
-    schedule.finish(now,changed,reset);
-    armPoll();
-    invalidate();
+    plans[i].finish(now,changed,!s.error.empty(),direct,reset);
 }
 // agy has the largest working set. Let it exit before loading the managed parser.
 bool startAgy() {
@@ -347,10 +385,12 @@ void nextSource() {
         pending&=~(1u<<i);
         auto& source=sources[i];
         if(!source.selected) continue;
+        localRead=i==0 && !manual && plans[i].signal && time(nullptr)<plans[i].fallback.due &&
+            !source.rows.empty() && source.error.empty();
         readingAgy=source.name==L"Antigravity" && startAgy();
-        if(!readingAgy && !worker.start(helper,L"--read \""+source.name+L"\"")) {
+        if(!readingAgy && !worker.start(helper,localRead?L"--read snapshot":L"--read \""+source.name+L"\"")) {
             source.error=L"AiMeter.Forms.exe 실행 실패";
-            changed=true;layout();continue;
+            finishSource(int(i),true,true);layout();continue;
         }
         current=int(i);
         discard=false;
@@ -358,20 +398,26 @@ void nextSource() {
         invalidate();
         return;
     }
-    finishBatch();
+    manual=false;
+    armPoll();
+    invalidate();
 }
-void beginPoll() {
+void beginPoll(bool force) {
     if(testing || schedule.paused() || current>=0) return;
     KillTimer(win,Poll);
-    changed=false;
-    for(size_t i=0;i<sources.size();i++) if(sources[i].selected) pending|=1u<<i;
+    manual=force;
+    for(size_t i=0;i<sources.size();i++)
+        if(sources[i].selected && (force || plans[i].due()<=time(nullptr))) pending|=1u<<i;
     if(pending) nextSource();
 }
 void pauseOrResume() {
+    updateWatches();
     if(schedule.paused()) {
         KillTimer(win,Poll);KillTimer(win,Clock);KillTimer(win,Motion);
         moving=false;weight=used?1:0;
     } else {
+        for(auto& plan:plans) if(plan.watching && time(nullptr)-plan.lastAttempt>=180)
+            plan.fallback.due=0;
         invalidate();
         if(pending && current<0 && !testing) nextSource();
         else armPoll();
@@ -393,8 +439,9 @@ void settingsChanged(const wstring& command) {
         lastQuery=0;
         for(auto& item:sources) lastQuery=max(lastQuery,item.queried);
         layout();save();
-        schedule.unchanged=0;
-        if(current<0 && pending && !testing) {changed=true;nextSource();}
+        plans[i]={};
+        updateWatches();
+        if(current<0 && pending && !testing) nextSource();
         else armPoll();
         break;
     }
@@ -417,7 +464,23 @@ void readChildren() {
             }
             if(!discard) {
                 auto& source=sources[current];
-                changed=source.accept(worker.overflow?L"":decodeUtf8(worker.bytes),time(nullptr)) || changed;
+                auto message=worker.overflow?L"":decodeUtf8(worker.bytes);
+                if(localRead) {
+                    Source candidate(L"Codex");
+                    candidate.accept(message,time(nullptr));
+                    if(!freshSnapshot(source,candidate,time(nullptr))) {
+                        worker.close();
+                        localRead=false;
+                        plans[current].lastActivityRead=time(nullptr);
+                        plans[current].signal=0;
+                        pending|=1u<<current;
+                        nextSource();
+                        if(!dialog.process && !worker.process) KillTimer(win,ReadPipe);
+                        return;
+                    }
+                }
+                bool changed=source.accept(message,time(nullptr));
+                finishSource(current,changed,!localRead);
                 lastQuery=max(source.queried,lastQuery);
             }
             worker.close();
@@ -477,7 +540,7 @@ wstring hint(int x,int y) {
     } else if(y>=height-footer) {
         if(x>=width-42) return L"새로 고침";
         if(x>=width-82) return L"최근 조회 시각";
-        if(x>=width-135) return L"자동 조회 간격 · 사용량 변화에 따라 3~15분";
+        if(x>=width-135) return L"AI별 자동 조회 · 활동 감지 시 앞당김";
         return L"위젯 투명도 (0~80%)";
     } else {
         for(auto& l:lines) if(y>=l.y && y<l.y+16) {
@@ -647,11 +710,23 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     WTSRegisterSessionNotification(win,NOTIFY_FOR_THIS_SESSION);
     setOpacity(transparency);layout(true);
     ShowWindow(win,SW_SHOWNOACTIVATE);
+    updateWatches();
     armPoll();
     MSG msg{};
-    while(GetMessageW(&msg,nullptr,0,0)>0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    bool running=true;
+    while(running) {
+        HANDLE events[3];int ids[3];DWORD count=0;
+        for(int i=0;i<3;i++) if(watches[i].io.hEvent) {
+            ids[count]=i;events[count++]=watches[i].io.hEvent;
+        }
+        auto result=MsgWaitForMultipleObjectsEx(count,events,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+        if(result==WAIT_FAILED) break;
+        if(result<count) onActivity(ids[result]);
+        while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+            if(msg.message==WM_QUIT) {running=false;break;}
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
     buffer.reset();
     for(auto f:fonts) DeleteObject(f);

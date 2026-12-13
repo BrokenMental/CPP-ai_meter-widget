@@ -10,7 +10,7 @@ static class Worker {
         return (s??"").Replace('\t',' ').Replace('\r',' ').Replace('\n',' ');
     }
     public static void Read(string source) {
-        if(source!="--agy-json" && !Meter.Sources.Contains(source)) return;
+        if(source!="--agy-json" && source!="snapshot" && !Meter.Sources.Contains(source)) return;
         using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false))) {
             try {
                 DateTime time=DateTime.Now;
