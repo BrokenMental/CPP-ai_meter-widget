@@ -21,6 +21,8 @@ class Widget : Window {
     readonly Forms.NotifyIcon tray=new Forms.NotifyIcon();
     readonly string config=Path.Combine(Meter.Home,"widget.txt");
     readonly DispatcherTimer poll=new DispatcherTimer {Interval=TimeSpan.FromMinutes(3)};
+    readonly DispatcherTimer saveDelay=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(300)};
+    readonly TextBlock mode;
     bool mini,used;
     const string muted="#A2B1C7", white="#F0F5FF", mint="#65E3C2";
 
@@ -78,29 +80,20 @@ class Widget : Window {
             && y>=SystemParameters.VirtualScreenTop && y+40<SystemParameters.VirtualScreenTop+SystemParameters.VirtualScreenHeight) {
             Left=x;Top=y;
         }
+        saveDelay.Tick+=delegate {Save();};
         ContextMenu=new ContextMenu();
-        var sources=new MenuItem {Header="AI 연결"};
-        ContextMenu.Items.Add(sources);
-        foreach(string source in Meter.Sources) {
-            var item=new MenuItem {Header=source,IsCheckable=true,IsChecked=states.ContainsKey(source)};
-            item.Click+=delegate {
-                if(item.IsChecked) {states[source]=new State();Refresh(source);}
-                else states.Remove(source);
-                Draw();Save();
-            };
-            sources.Items.Add(item);
-        }
-        Menu("사용률 / 잔여율 전환",delegate {used=!used;Draw();Save();});
-        Menu("미니 / 기본 보기",Toggle);
-        Menu("투명도 변경",delegate {Opacity=Opacity==1?.85:Opacity>.8?.7:1;});
+        Menu("설정",OpenSettings);
         Menu("새로 고침",UpdateAll);
         Menu("트레이로 숨기기",Hide);
         Menu("종료",Close);
         var links=new StackPanel {Orientation=Orientation.Horizontal};
         links.Children.Add(ActionLink("↻","새로 고침",UpdateAll));
-        links.Children.Add(ActionLink("−","트레이로 숨기기",Hide));
-        links.Children.Add(ActionLink("⋯","AI 연결 및 설정",delegate {ContextMenu.PlacementTarget=this;ContextMenu.IsOpen=true;}));
-        var logo=Text("◈   AI Meter",16,white);
+        mode=ActionLink("미니","보기 전환",Toggle);
+        mode.FontSize=12;
+        mode.Foreground=Ink(mint);
+        links.Children.Add(mode);
+        links.Children.Add(ActionLink("⋯","메뉴",delegate {ContextMenu.PlacementTarget=this;ContextMenu.IsOpen=true;}));
+        var logo=Text("AI Meter",12,muted);
         logo.FontWeight=FontWeights.SemiBold;
         var head=Pair(logo,links);
         head.Background=Brushes.Transparent;
@@ -108,13 +101,14 @@ class Widget : Window {
         var layout=new StackPanel();
         layout.Children.Add(head);
         layout.Children.Add(new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=area.Height*.72});
+        layout.Children.Add(TransparencyBar(settings));
         Content=new Border {CornerRadius=new CornerRadius(17),Padding=new Thickness(14,10,14,14),Background=Ink("#141B29"),
             BorderBrush=Ink("#344259"),BorderThickness=new Thickness(1),Child=layout};
         tray.Icon=System.Drawing.SystemIcons.Information;
         tray.Text=Title;
         tray.MouseClick+=delegate {Show();Activate();};
         tray.Visible=true;
-        Closed+=delegate {poll.Stop();tray.Dispose();};
+        Closed+=delegate {if(saveDelay.IsEnabled) Save();poll.Stop();tray.Dispose();};
         Loaded+=delegate {UpdateAll();poll.Start();};
         poll.Tick+=delegate {UpdateAll();};
         var clock=new DispatcherTimer {Interval=TimeSpan.FromSeconds(30)};
@@ -124,13 +118,73 @@ class Widget : Window {
             Top=Math.Min(Top,area.Bottom-ActualHeight);};
         Draw();
     }
+    FrameworkElement TransparencyBar(string[] settings) {
+        var slider=new Slider {Minimum=0,Maximum=80,TickFrequency=1,IsSnapToTickEnabled=true,
+            IsMoveToPointEnabled=true,Margin=new Thickness(10,0,8,0),VerticalAlignment=VerticalAlignment.Center};
+        System.Windows.Automation.AutomationProperties.SetName(slider,"투명도");
+        int percent;
+        var saved=settings.FirstOrDefault(s=>s.StartsWith("transparency="));
+        if(saved!=null && int.TryParse(saved.Split('=')[1],out percent)) slider.Value=percent;
+        Opacity=1-slider.Value/100;
+        var value=Text(slider.Value+"%",11,white);
+        value.Width=32;
+        value.TextAlignment=TextAlignment.Right;
+        slider.ValueChanged+=delegate {
+            Opacity=1-slider.Value/100;
+            value.Text=slider.Value+"%";
+            saveDelay.Stop();
+            saveDelay.Start();
+        };
+        var bar=new DockPanel {Margin=new Thickness(3,6,3,0)};
+        DockPanel.SetDock(value,Dock.Right);
+        bar.Children.Add(Text("투명도",11,muted));
+        bar.Children.Add(value);
+        bar.Children.Add(slider);
+        return bar;
+    }
+    void OpenSettings() {
+        var panel=new StackPanel {Margin=new Thickness(22)};
+        var dialog=new Window {
+            Title="AI Meter 설정",Owner=this,ShowInTaskbar=false,Topmost=true,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,Width=304,
+            SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
+            Background=Ink("#141B29"),Content=panel,FontFamily=FontFamily
+        };
+        panel.Children.Add(Text("표시 기준",13,mint));
+        var options=new StackPanel {Orientation=Orientation.Horizontal,Margin=new Thickness(0,12,0,20)};
+        foreach(bool showUsed in new[]{false,true}) {
+            var option=new RadioButton {Content=showUsed?"사용률":"잔여율",IsChecked=used==showUsed,
+                Foreground=Ink(white),Margin=new Thickness(0,0,26,0)};
+            options.Children.Add(option);
+            option.Click+=delegate {used=showUsed;Draw();Save();};
+        }
+        panel.Children.Add(options);
+        panel.Children.Add(Text("AI 연결",13,mint));
+        foreach(string source in Meter.Sources) {
+            var item=new CheckBox {Content=source,IsChecked=states.ContainsKey(source),
+                Foreground=Ink(white),Margin=new Thickness(0,12,0,0)};
+            item.Click+=delegate {
+                if(item.IsChecked==true) {states[source]=new State();Refresh(source);}
+                else states.Remove(source);
+                Draw();Save();
+            };
+            panel.Children.Add(item);
+        }
+        var close=new Button {Content="닫기",IsCancel=true,Padding=new Thickness(14,4,14,4)};
+        var footer=Pair(Text("변경 즉시 저장됩니다",11,muted),close);
+        footer.Margin=new Thickness(0,22,0,0);
+        panel.Children.Add(footer);
+        dialog.ShowDialog();
+    }
     void Menu(string label,Action act) {
         var item=new MenuItem {Header=label};
         item.Click+=delegate {act();};
         ContextMenu.Items.Add(item);
     }
     void Save() {
+        saveDelay.Stop();
         var lines=new List<string>{Left.ToString(),Top.ToString()};
+        lines.Add("transparency="+Math.Round((1-Opacity)*100));
         lines.AddRange(states.Keys);
         if(mini) lines.Add("mini");
         if(used) lines.Add("used");
@@ -163,8 +217,10 @@ class Widget : Window {
     }
     void Draw() {
         Width=mini?260:316;
+        mode.Text=mini?"기본":"미니";
+        mode.ToolTip=mode.Text+" 보기로 전환";
         body.Children.Clear();
-        if(states.Count==0) body.Children.Add(Text("⋯ 메뉴에서 AI를 연결하세요",12,muted));
+        if(states.Count==0) body.Children.Add(Text("⋯ → 설정에서 AI를 연결하세요",12,muted));
         foreach(string key in Meter.Sources.Where(states.ContainsKey)) {
             var st=states[key];
             var card=new StackPanel();
