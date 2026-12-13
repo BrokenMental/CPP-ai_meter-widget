@@ -24,9 +24,10 @@ class Widget : Window {
     readonly DispatcherTimer saveDelay=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(300)};
     readonly TextBlock mode;
     readonly TextBlock updated=Text("",10,muted);
-    readonly TextBlock metric=Text("",11,mint);
+    readonly TextBlock metric=Text("",11,white);
+    readonly Button metricButton=new Button();
     bool mini,used;
-    const string muted="#A2B1C7", white="#F0F5FF", mint="#65E3C2";
+    const string muted="#B3B3B3", white="#E3E3E3", bright="#FFFFFF", surface="#1C1C1C";
 
     [STAThread]
     static void Main() {
@@ -92,8 +93,7 @@ class Widget : Window {
         links.Children.Add(ActionLink("↻","새로 고침",UpdateAll));
         mode=ActionLink("","보기 전환",Toggle);
         mode.FontFamily=new FontFamily("Segoe UI Emoji, Segoe UI Symbol");
-        mode.FontSize=15;
-        mode.Foreground=Ink(mint);
+        mode.FontSize=12;
         links.Children.Add(mode);
         links.Children.Add(ActionLink("⋯","메뉴",delegate {ContextMenu.PlacementTarget=this;ContextMenu.IsOpen=true;}));
         var logo=Text("AI Meter",12,muted);
@@ -109,8 +109,8 @@ class Widget : Window {
         layout.Children.Add(head);
         layout.Children.Add(new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=area.Height*.72});
         layout.Children.Add(Footer(settings));
-        Content=new Border {CornerRadius=new CornerRadius(17),Padding=new Thickness(14,10,14,9),Background=Ink("#141B29"),
-            BorderBrush=Ink("#344259"),BorderThickness=new Thickness(1),Child=layout};
+        Content=new Border {CornerRadius=new CornerRadius(17),Padding=new Thickness(14,10,14,9),Background=Ink(surface),
+            BorderBrush=Ink("#424242"),BorderThickness=new Thickness(1),Child=layout};
         tray.Icon=System.Drawing.SystemIcons.Information;
         tray.Text=Title;
         tray.MouseClick+=delegate {Show();Activate();};
@@ -133,14 +133,14 @@ class Widget : Window {
             <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
                              xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Slider'>
               <Grid Background='Transparent'>
-                <Border Height='3' Background='#46566F' CornerRadius='1.5' Margin='5,0'/>
+                <Border Height='3' Background='#616161' CornerRadius='1.5' Margin='5,0'/>
                 <Track x:Name='PART_Track'>
                   <Track.Thumb>
                     <Thumb Width='12' Cursor='Hand'>
                       <Thumb.Template>
                         <ControlTemplate TargetType='Thumb'>
                           <Grid Background='Transparent'>
-                            <Ellipse Width='9' Height='9' Fill='#B7C8DE'/>
+                            <Ellipse Width='9' Height='9' Fill='#D0D0D0'/>
                           </Grid>
                         </ControlTemplate>
                       </Thumb.Template>
@@ -164,9 +164,28 @@ class Widget : Window {
             saveDelay.Start();
         };
         var bar=new Grid {Margin=new Thickness(3,6,3,0)};
-        metric.HorizontalAlignment=HorizontalAlignment.Left;
-        metric.ToolTip="설정에서 사용률과 잔여율을 전환할 수 있습니다";
-        bar.Children.Add(metric);
+        var caption=new StackPanel {Orientation=Orientation.Horizontal};
+        caption.Children.Add(metric);
+        var swap=Text("⇄",12,white);
+        swap.FontFamily=new FontFamily("Segoe UI Symbol");
+        swap.Margin=new Thickness(3,0,0,0);
+        caption.Children.Add(swap);
+        metricButton.Content=caption;
+        metricButton.HorizontalAlignment=HorizontalAlignment.Left;
+        metricButton.Cursor=System.Windows.Input.Cursors.Hand;
+        metricButton.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(@"
+            <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
+              <Border Name='HitArea' Background='Transparent' CornerRadius='4' Padding='1,0'>
+                <ContentPresenter VerticalAlignment='Center'/>
+              </Border>
+              <ControlTemplate.Triggers>
+                <Trigger Property='IsMouseOver' Value='True'>
+                  <Setter TargetName='HitArea' Property='Background' Value='#444444'/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>");
+        metricButton.Click+=delegate {SetMetric(!used);};
+        bar.Children.Add(metricButton);
         var control=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,
             ToolTip="위젯 투명도 (0~80%)"};
         control.Children.Add(Text("◐",12,muted));
@@ -185,18 +204,18 @@ class Widget : Window {
             Title="AI Meter 설정",Owner=this,ShowInTaskbar=false,Topmost=true,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,Width=304,
             SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
-            Background=Ink("#141B29"),Content=panel,FontFamily=FontFamily
+            Background=Ink(surface),Content=panel,FontFamily=FontFamily
         };
-        panel.Children.Add(Text("표시 기준",13,mint));
+        panel.Children.Add(Text("표시 기준",13,bright));
         var options=new StackPanel {Orientation=Orientation.Horizontal,Margin=new Thickness(0,12,0,20)};
         foreach(bool showUsed in new[]{false,true}) {
             var option=new RadioButton {Content=showUsed?"사용률":"잔여율",IsChecked=used==showUsed,
                 Foreground=Ink(white),Margin=new Thickness(0,0,26,0)};
             options.Children.Add(option);
-            option.Click+=delegate {used=showUsed;Draw();Save();};
+            option.Click+=delegate {SetMetric(showUsed);};
         }
         panel.Children.Add(options);
-        panel.Children.Add(Text("AI 연결",13,mint));
+        panel.Children.Add(Text("AI 연결",13,bright));
         foreach(string source in Meter.Sources) {
             var item=new CheckBox {Content=source,IsChecked=states.ContainsKey(source),
                 Foreground=Ink(white),Margin=new Thickness(0,12,0,0)};
@@ -228,6 +247,7 @@ class Widget : Window {
         try {File.WriteAllLines(config,lines);} catch(IOException) {} catch(UnauthorizedAccessException) {}
     }
     void Toggle() {mini=!mini;Draw();Save();}
+    void SetMetric(bool showUsed) {used=showUsed;Draw();Save();}
     void UpdateAll() {foreach(string key in states.Keys.ToArray()) Refresh(key);}
     async void Refresh(string key) {
         State st=states[key];
@@ -257,6 +277,8 @@ class Widget : Window {
         mode.Text=mini?"↗️":"↙️";
         mode.ToolTip=mini?"기본 보기로 확대":"미니 보기로 축소";
         metric.Text=used?"사용률":"잔여율";
+        metricButton.ToolTip=used?"잔여율로 전환":"사용률로 전환";
+        System.Windows.Automation.AutomationProperties.SetName(metricButton,metric.Text+" · "+metricButton.ToolTip);
         var latest=states.Values.Select(s=>s.Updated).DefaultIfEmpty().Max();
         updated.Text=latest==default(DateTime)?"":latest.ToString(latest.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm");
         updated.ToolTip="가장 최근 데이터 시각";
@@ -275,23 +297,24 @@ class Widget : Window {
             if(st.Error!=null) card.Children.Add(Text(st.Error+(st.Rows.Count>0?" · 이전 값":""),11,"#FFAF83"));
             foreach(var group in st.Rows.GroupBy(m=>m.Group)) {
                 if(!String.IsNullOrEmpty(group.Key)) {
-                    var sub=Text(group.Key,12,"#B0BDFF");
+                    var sub=Text(group.Key,12,"#CBCBCB");
                     sub.Margin=new Thickness(0,6,0,0);
                     sub.ToolTip=group.Key;
                     card.Children.Add(sub);
                 }
                 foreach(var m in group.OrderBy(m=>m.Label=="5시간"?0:1)) {
-                    var label=Text(m.Label,12,white);
+                    var label=Text(m.Label,12,muted);
                     label.Width=48;
                     label.HorizontalAlignment=HorizontalAlignment.Left;
-                    if(!m.Remaining.HasValue) {card.Children.Add(Pair(label,Text(m.Amount,13,mint)));continue;}
+                    if(!m.Remaining.HasValue) {card.Children.Add(Pair(label,Text(m.Amount,13,bright)));continue;}
                     double left=m.Remaining.Value;
                     double pct=used?100-left:left;
-                    var color=left<=10?"#FF858C":left<=30?"#F9C06B":mint;
-                    var value=Text((pct>0 && pct<.01?"<0.01":pct.ToString("0.##"))+"%",12,color);
+                    var color=left<=10?"#FF9999":left<=30?"#FFD08A":"#D5D5D5";
+                    var value=Text((pct>0 && pct<.01?"<0.01":pct.ToString("0.##"))+"%",12,left<=30?color:bright);
+                    value.FontWeight=FontWeights.SemiBold;
                     value.Width=57;
                     value.TextAlignment=TextAlignment.Right;
-                    var track=new Border {Height=5,CornerRadius=new CornerRadius(3),Background=Ink("#344158"),VerticalAlignment=VerticalAlignment.Center};
+                    var track=new Border {Height=5,CornerRadius=new CornerRadius(3),Background=Ink("#505050"),VerticalAlignment=VerticalAlignment.Center};
                     var fill=new Border {Background=Ink(color),CornerRadius=new CornerRadius(3),HorizontalAlignment=HorizontalAlignment.Left};
                     track.Child=fill;
                     track.SizeChanged+=delegate {fill.Width=track.ActualWidth*pct/100;};
@@ -300,7 +323,7 @@ class Widget : Window {
                     line.Children.Add(label);
                     line.Children.Add(value);
                     if(!mini) {
-                        var reset=Text(Until(m.Reset),11,muted);
+                        var reset=Text(Until(m.Reset),11,m.Reset.HasValue?white:muted);
                         reset.Width=82;
                         reset.TextAlignment=TextAlignment.Right;
                         DockPanel.SetDock(reset,Dock.Right);
@@ -311,7 +334,7 @@ class Widget : Window {
                     card.Children.Add(line);
                 }
             }
-            body.Children.Add(new Border {Child=card,Background=Ink("#202C3E"),CornerRadius=new CornerRadius(10),
+            body.Children.Add(new Border {Child=card,Background=Ink("#2B2B2B"),CornerRadius=new CornerRadius(10),
                 Padding=new Thickness(10,mini?6:10,10,mini?6:10),Margin=new Thickness(0,7,0,0)});
         }
     }
