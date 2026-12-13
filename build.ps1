@@ -7,7 +7,5 @@ $refs = @("/r:$fx\WPF\PresentationFramework.dll", "/r:$fx\WPF\PresentationCore.d
 if ($LASTEXITCODE) { throw "Test build failed" }
 & .\bin\Check.exe
 if ($LASTEXITCODE) { throw "Tests failed" }
-if (Test-Path Widget.cs) {
-    & "$fx\csc.exe" /nologo /codepage:65001 /optimize+ /target:winexe /resource:Settings.xaml /out:bin\AiMeter.exe @refs Usage.cs Widget.cs
-    if ($LASTEXITCODE) { throw "Widget build failed" }
-}
+& "$fx\csc.exe" /nologo /codepage:65001 /optimize+ /target:winexe /resource:Settings.xaml /out:bin\AiMeter.exe @refs Usage.cs Widget.cs Settings.cs
+if ($LASTEXITCODE) { throw "Widget build failed" }

@@ -3,359 +3,286 @@ using System.IO;
 using System.Linq;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
-using System.Windows.Media.Animation;
-using System.Windows.Threading;
-using Forms=System.Windows.Forms;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
 
-class Widget : Window {
+sealed class Widget : Form {
     class State {
         public List<Meter> Rows=new List<Meter>();
         public DateTime Updated, Queried;
         public string Error;
         public bool Busy;
-        public TextBlock Status;
+    }
+    sealed class Canvas : Panel {
+        public Canvas() {DoubleBuffered=true; ResizeRedraw=true;}
+        public void EnableKeyboard() {SetStyle(ControlStyles.Selectable,true);TabStop=true;}
     }
     readonly Dictionary<string,State> states=new Dictionary<string,State>();
     readonly System.Threading.SemaphoreSlim cliSlot=new System.Threading.SemaphoreSlim(1,1);
-    readonly List<Action> countdowns=new List<Action>();
-    readonly DispatcherTimer clock=new DispatcherTimer {Interval=TimeSpan.FromSeconds(30)};
-    readonly StackPanel body=new StackPanel();
-    readonly Forms.NotifyIcon tray=new Forms.NotifyIcon();
     readonly string config=Path.Combine(Meter.Home,"widget.txt");
-    readonly DispatcherTimer poll=new DispatcherTimer {Interval=TimeSpan.FromMinutes(3)};
-    readonly DispatcherTimer saveDelay=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(300)};
-    readonly TextBlock mode;
-    readonly TextBlock updated=Text("",10,muted);
-    readonly TextBlock metric=Text("",11,white);
-    readonly Button metricButton=new Button();
-    // A single animation clock keeps the labels and bars in sync across redraws.
-    readonly List<Action<double>> percentageRows=new List<Action<double>>();
-    static readonly DependencyProperty UsageWeightProperty=DependencyProperty.Register(
-        "UsageWeight",typeof(double),typeof(Widget),new PropertyMetadata(0d, (sender,e)=>{
-            foreach(var render in ((Widget)sender).percentageRows) render((double)e.NewValue);
-        }));
-    double UsageWeight {get {return (double)GetValue(UsageWeightProperty);}}
-    bool mini,used;
-    const string muted="#B3B3B3", white="#E3E3E3", bright="#FFFFFF", surface="#1C1C1C";
+    readonly Timer poll=new Timer {Interval=180000};
+    readonly Timer clock=new Timer {Interval=30000};
+    readonly Timer animation=new Timer {Interval=16};
+    readonly Stopwatch elapsed=new Stopwatch();
+    readonly NotifyIcon tray=new NotifyIcon();
+    readonly ContextMenuStrip menu=new ContextMenuStrip();
+    readonly ToolTip hints=new ToolTip();
+    readonly Panel viewport=new Panel {AutoScroll=true};
+    readonly Canvas body=new Canvas(), slider=new Canvas();
+    readonly Button metric=new Button(),mode=new Button(),refresh=new Button(),more=new Button();
+    readonly Label logo=new Label(),updated=new Label(),interval=new Label();
+    readonly List<KeyValuePair<Rectangle,string>> tips=new List<KeyValuePair<Rectangle,string>>();
+    readonly Font small=new Font("Segoe UI",8.25f),normal=new Font("Segoe UI",9),
+        bold=new Font("Segoe UI Semibold",9),heading=new Font("Segoe UI Semibold",10.5f),
+        icon=new Font("Segoe UI Symbol",12),arrow=new Font("Segoe UI Symbol",9);
+    static readonly Color surface=Gray(28),muted=Gray(179),white=Gray(227);
+    bool mini,used,ready,dragging;
+    int transparency;
+    float dpi;
+    double weight,from;
+    Process settings;
+    Point dragOrigin;
+    string lastTip;
 
     [STAThread]
-    static void Main() {
+    static void Main(string[] args) {
+        if(args.Length>=3 && args[0]=="--settings") {
+            Settings.Run(args);
+            return;
+        }
         bool first;
         using(var guard=new System.Threading.Mutex(true,@"Local\AiMeterWidget",out first)) {
-            if(first) {
-                using(var self=System.Diagnostics.Process.GetCurrentProcess()) Meter.LowerPriority(self);
-                new Application().Run(new Widget());
-            }
+            if(!first) return;
+            using(var self=Process.GetCurrentProcess()) Meter.LowerPriority(self);
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            using(var widget=new Widget()) Application.Run(widget);
         }
     }
-    static readonly Dictionary<string,Brush> palette=new Dictionary<string,Brush>();
-    static Brush Ink(string hex) {
-        Brush brush;
-        if(!palette.TryGetValue(hex,out brush)) {
-            brush=(Brush)new BrushConverter().ConvertFromString(hex);
-            brush.Freeze();
-            palette.Add(hex,brush);
-        }
-        return brush;
+    protected override bool ShowWithoutActivation {get {return true;}}
+    static Color Gray(int v) {return Color.FromArgb(v,v,v);}
+    int D(double v) {return (int)Math.Round(v*dpi);}
+    static GraphicsPath Round(Rectangle r,int radius) {
+        var p=new GraphicsPath();
+        int d=Math.Min(radius*2,Math.Min(r.Width,r.Height));
+        if(d<2) {p.AddRectangle(r);return p;}
+        p.AddArc(r.Left,r.Top,d,d,180,90);
+        p.AddArc(r.Right-d,r.Top,d,d,270,90);
+        p.AddArc(r.Right-d,r.Bottom-d,d,d,0,90);
+        p.AddArc(r.Left,r.Bottom-d,d,d,90,90);
+        p.CloseFigure();
+        return p;
     }
-    static TextBlock Text(string value,double size,string color) {
-        return new TextBlock {Text=value,FontSize=size,Foreground=Ink(color),VerticalAlignment=VerticalAlignment.Center,
-            TextTrimming=TextTrimming.CharacterEllipsis};
+    static void Box(Graphics g,Rectangle r,Color color,int radius) {
+        if(r.Width<1 || r.Height<1) return;
+        using(var path=Round(r,radius))
+        using(var brush=new SolidBrush(color)) g.FillPath(brush,path);
     }
-    static Grid Pair(FrameworkElement left,FrameworkElement right) {
-        var g=new Grid();
-        g.ColumnDefinitions.Add(new ColumnDefinition());
-        g.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
-        Grid.SetColumn(right,1);
-        g.Children.Add(left);
-        g.Children.Add(right);
-        return g;
+    static void TextAt(Graphics g,string s,Font font,Color color,Rectangle bounds,bool right=false) {
+        TextRenderer.DrawText(g,s,font,bounds,color,TextFormatFlags.SingleLine|TextFormatFlags.NoPadding|
+            TextFormatFlags.NoPrefix|TextFormatFlags.EndEllipsis|TextFormatFlags.VerticalCenter|
+            (right?TextFormatFlags.Right:TextFormatFlags.Left));
     }
-    static TextBlock ActionLink(string label,string hint,Action act) {
-        var text=Text(label,16,white);
-        text.Padding=new Thickness(7,1,7,3);
-        text.Cursor=System.Windows.Input.Cursors.Hand;
-        text.ToolTip=hint;
-        text.MouseLeftButtonDown+=(s,e)=>{e.Handled=true;act();};
-        return text;
+    void Link(Button b,string text,string hint,Font font,Action click) {
+        b.Text=text;b.Font=font;b.ForeColor=white;b.FlatStyle=FlatStyle.Flat;
+        b.FlatAppearance.BorderSize=0;b.FlatAppearance.MouseOverBackColor=Gray(64);
+        b.Cursor=Cursors.Hand;b.AccessibleName=hint;hints.SetToolTip(b,hint);
+        b.Click+=delegate {click();};
+        Controls.Add(b);
     }
     Widget() {
-        Title="AI Meter";
-        ShowActivated=false;
-        WindowStyle=WindowStyle.None;
-        AllowsTransparency=true;
-        Background=Brushes.Transparent;
-        ShowInTaskbar=false;
-        ResizeMode=ResizeMode.NoResize;
-        SizeToContent=SizeToContent.Height;
-        Topmost=true;
-        UseLayoutRounding=true;
-        FontFamily=new FontFamily("Segoe UI, Malgun Gothic");
-        var area=SystemParameters.WorkArea;
-        Left=area.Right-340;
-        Top=area.Top+24;
+        Text="AI Meter";
+        FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;
+        BackColor=surface;ShowInTaskbar=false;TopMost=true;DoubleBuffered=true;
+        AutoScaleMode=AutoScaleMode.None;
+        using(var g=CreateGraphics()) dpi=g.DpiX/96f;
         Directory.CreateDirectory(Meter.Home);
-        string[] settings=File.Exists(config)?File.ReadAllLines(config):new[]{"Codex","Antigravity"};
-        foreach(string key in Meter.Sources.Where(settings.Contains)) states[key]=new State();
-        mini=settings.Contains("mini");
-        used=settings.Contains("used");
-        SetValue(UsageWeightProperty,used?1d:0d);
+        var lines=File.Exists(config)?File.ReadAllLines(config):new[]{"Codex","Antigravity"};
+        foreach(var k in Meter.Sources.Where(lines.Contains)) states[k]=new State();
+        mini=lines.Contains("mini");used=lines.Contains("used");weight=used?1:0;
+        var saved=lines.FirstOrDefault(s=>s.StartsWith("transparency="));
+        if(saved!=null) int.TryParse(saved.Split('=')[1],out transparency);
+        SetTransparency(transparency);
+        var area=Screen.PrimaryScreen.WorkingArea;
+        Location=new Point(area.Right-D(340),area.Top+D(24));
         double x,y;
-        if(settings.Length>=2 && double.TryParse(settings[0],out x) && double.TryParse(settings[1],out y)
-            && x>=SystemParameters.VirtualScreenLeft && x+80<SystemParameters.VirtualScreenLeft+SystemParameters.VirtualScreenWidth
-            && y>=SystemParameters.VirtualScreenTop && y+40<SystemParameters.VirtualScreenTop+SystemParameters.VirtualScreenHeight) {
-            Left=x;Top=y;
+        if(lines.Length>=2 && double.TryParse(lines[0],out x) && double.TryParse(lines[1],out y)
+            && Math.Abs(x)<100000 && Math.Abs(y)<100000) Location=new Point(D(x),D(y));
+
+        menu.Items.Add("설정",null,delegate {OpenSettings();});
+        menu.Items.Add("새로 고침",null,delegate {UpdateAll();});
+        menu.Items.Add("트레이로 숨기기",null,delegate {Hide();});
+        menu.Items.Add("종료",null,delegate {Close();});
+        ContextMenuStrip=menu;
+        logo.Text=Text;logo.Font=bold;
+        interval.Text="3분마다";updated.Font=new Font("Segoe UI",7.5f);
+        hints.SetToolTip(interval,"자동 새로 고침 간격");
+        hints.SetToolTip(updated,"최근 조회 시각");
+        foreach(var label in new[]{logo,interval,updated}) {
+            label.TextAlign=ContentAlignment.MiddleLeft;label.ForeColor=muted;
+            if(label==interval) label.Font=small;
+            Controls.Add(label);
         }
-        saveDelay.Tick+=delegate {Save();};
-        ContextMenu=new ContextMenu();
-        Menu("설정",OpenSettings);
-        Menu("새로 고침",UpdateAll);
-        Menu("트레이로 숨기기",Hide);
-        Menu("종료",Close);
-        var links=new StackPanel {Orientation=Orientation.Horizontal};
-        mode=ActionLink("","보기 전환",Toggle);
-        mode.FontFamily=new FontFamily("Segoe UI Emoji, Segoe UI Symbol");
-        mode.FontSize=12;
-        links.Children.Add(mode);
-        links.Children.Add(ActionLink("⋯","메뉴",delegate {ContextMenu.PlacementTarget=this;ContextMenu.IsOpen=true;}));
-        var logo=Text("AI Meter",12,muted);
-        logo.FontWeight=FontWeights.SemiBold;
-        var title=new StackPanel {Orientation=Orientation.Horizontal};
-        title.Children.Add(logo);
-        ConfigureMetricButton();
-        metricButton.Margin=new Thickness(10,0,0,0);
-        title.Children.Add(metricButton);
-        var head=Pair(title,links);
-        head.Background=Brushes.Transparent;
-        head.MouseLeftButtonDown+=(s,e)=>{if(e.ClickCount==2)Toggle();else {DragMove();Save();}};
-        var layout=new StackPanel();
-        layout.Children.Add(head);
-        layout.Children.Add(new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=area.Height*.72});
-        layout.Children.Add(Footer(settings));
-        Content=new Border {CornerRadius=new CornerRadius(17),Padding=new Thickness(14,10,14,9),Background=Ink(surface),
-            BorderBrush=Ink("#424242"),BorderThickness=new Thickness(1),Child=layout};
-        tray.Icon=System.Drawing.SystemIcons.Information;
-        tray.Text=Title;
+        Link(metric,"","표시 기준",small,delegate {SetMetric(!used);});
+        Link(mode,"","보기 전환",arrow,Toggle);
+        Link(more,"⋯","메뉴",icon,delegate {menu.Show(more,new Point(0,more.Height));});
+        Link(refresh,"↻","새로 고침",icon,UpdateAll);
+        foreach(Control c in new Control[]{this,logo}) {
+            c.MouseDown+=delegate(object s,MouseEventArgs e) {
+                if(e.Button!=MouseButtons.Left || PointToClient(MousePosition).Y>D(36)) return;
+                if(e.Clicks==2) {Toggle();return;}
+                dragOrigin=PointToClient(MousePosition);
+                dragging=Capture=true;
+            };
+        }
+        MouseMove+=delegate {
+            if(dragging && Capture && MouseButtons==MouseButtons.Left)
+                Location=new Point(MousePosition.X-dragOrigin.X,MousePosition.Y-dragOrigin.Y);
+        };
+        MouseUp+=delegate(object s,MouseEventArgs e) {
+            if(dragging && e.Button==MouseButtons.Left){dragging=Capture=false;KeepVisible();Save();}
+        };
+        slider.Cursor=Cursors.Hand;slider.AccessibleName="투명도";slider.AccessibleRole=AccessibleRole.Slider;
+        slider.EnableKeyboard();
+        slider.PreviewKeyDown+=(s,e)=>{if(e.KeyCode==Keys.Left || e.KeyCode==Keys.Right) e.IsInputKey=true;};
+        slider.KeyDown+=(s,e)=>{
+            if(e.KeyCode!=Keys.Left && e.KeyCode!=Keys.Right) return;
+            SetTransparency(transparency+(e.KeyCode==Keys.Left?-1:1));Save();e.Handled=true;
+        };
+        hints.SetToolTip(slider,"위젯 투명도 (0~80%)");
+        slider.Paint+=PaintSlider;
+        slider.MouseDown+=(s,e)=>{if(e.Button==MouseButtons.Left) AdjustSlider(e.X);};
+        slider.MouseMove+=(s,e)=>{if(e.Button==MouseButtons.Left && slider.Capture) AdjustSlider(e.X);};
+        slider.MouseUp+=(s,e)=>{if(e.Button==MouseButtons.Left) Save();};
+        Controls.Add(slider);
+        viewport.Controls.Add(body);Controls.Add(viewport);
+        body.Paint+=PaintCards;
+        body.MouseMove+=(s,e)=>{
+            string tip=tips.FirstOrDefault(t=>t.Key.Contains(e.Location)).Value;
+            if(tip!=lastTip) hints.SetToolTip(body,lastTip=tip);
+        };
+        tray.Text=Text;tray.Icon=SystemIcons.Information;
         tray.MouseClick+=delegate {Show();Activate();};
         tray.Visible=true;
-        Closed+=delegate {if(saveDelay.IsEnabled) Save();poll.Stop();clock.Stop();tray.Dispose();};
-        IsVisibleChanged+=delegate {
-            if(!IsVisible) {poll.Stop();clock.Stop();return;}
-            Draw();
-            foreach(var pair in states.ToArray()) {
-                if(DateTime.Now-pair.Value.Queried>=poll.Interval) Refresh(pair.Key);
-            }
-            poll.Start();
-            clock.Start();
-        };
+        clock.Tick+=delegate {if(!mini) body.Invalidate();};
         poll.Tick+=delegate {UpdateAll();};
-        clock.Tick+=delegate {foreach(var update in countdowns) update();};
-        SizeChanged+=delegate {if(Top>=area.Top && Top<area.Bottom && Left>=area.Left && Left<area.Right)
-            Top=Math.Min(Top,area.Bottom-ActualHeight);};
-    }
-    void ConfigureMetricButton() {
-        var caption=new StackPanel {Orientation=Orientation.Horizontal};
-        caption.Children.Add(metric);
-        var swap=Text("⇄",12,white);
-        swap.FontFamily=new FontFamily("Segoe UI Symbol");
-        swap.Margin=new Thickness(3,0,0,0);
-        caption.Children.Add(swap);
-        metricButton.Content=caption;
-        metricButton.HorizontalAlignment=HorizontalAlignment.Left;
-        metricButton.Cursor=System.Windows.Input.Cursors.Hand;
-        metricButton.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(@"
-            <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='Button'>
-              <Border Name='HitArea' Background='Transparent' CornerRadius='4' Padding='1,0'>
-                <ContentPresenter VerticalAlignment='Center' HorizontalAlignment='Center'/>
-              </Border>
-              <ControlTemplate.Triggers>
-                <Trigger Property='IsMouseOver' Value='True'>
-                  <Setter TargetName='HitArea' Property='Background' Value='#444444'/>
-                </Trigger>
-              </ControlTemplate.Triggers>
-            </ControlTemplate>");
-        metricButton.Click+=delegate {SetMetric(!used);};
-    }
-    FrameworkElement Footer(string[] settings) {
-        var slider=new Slider {Minimum=0,Maximum=80,TickFrequency=1,IsSnapToTickEnabled=true,
-            IsMoveToPointEnabled=true,Width=80,Height=20,VerticalAlignment=VerticalAlignment.Center};
-        // Keep the full track clickable while drawing a thin rail and a small thumb.
-        slider.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(@"
-            <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
-                             xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Slider'>
-              <Grid Background='Transparent'>
-                <Border Height='3' Background='#616161' CornerRadius='1.5' Margin='5,0'/>
-                <Track x:Name='PART_Track'>
-                  <Track.Thumb>
-                    <Thumb Width='12' Cursor='Hand'>
-                      <Thumb.Template>
-                        <ControlTemplate TargetType='Thumb'>
-                          <Grid Background='Transparent'>
-                            <Ellipse Width='9' Height='9' Fill='#D0D0D0'/>
-                          </Grid>
-                        </ControlTemplate>
-                      </Thumb.Template>
-                    </Thumb>
-                  </Track.Thumb>
-                </Track>
-              </Grid>
-            </ControlTemplate>");
-        System.Windows.Automation.AutomationProperties.SetName(slider,"투명도");
-        int percent;
-        var saved=settings.FirstOrDefault(s=>s.StartsWith("transparency="));
-        if(saved!=null && int.TryParse(saved.Split('=')[1],out percent)) slider.Value=percent;
-        Opacity=1-slider.Value/100;
-        var value=Text(slider.Value+"%",10,muted);
-        value.Width=26;
-        value.TextAlignment=TextAlignment.Right;
-        slider.ValueChanged+=delegate {
-            Opacity=1-slider.Value/100;
-            value.Text=slider.Value+"%";
-            saveDelay.Stop();
-            saveDelay.Start();
+        animation.Tick+=delegate {
+            double t=Math.Min(1,elapsed.Elapsed.TotalMilliseconds/420);
+            weight=(used?1:0)+(from-(used?1:0))*Math.Pow(1-t,3);
+            if(t>=1) animation.Stop();
+            body.Invalidate();
         };
-        var control=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Left,
-            ToolTip="위젯 투명도 (0~80%)"};
-        control.Children.Add(slider);
-        control.Children.Add(value);
-        var queries=new StackPanel {Orientation=Orientation.Horizontal};
-        var interval=Text(poll.Interval.TotalMinutes+"분마다",11,muted);
-        interval.ToolTip="자동 새로 고침 간격";
-        updated.Margin=new Thickness(8,0,0,0);
-        updated.ToolTip="최근 조회 시각";
-        var refresh=new Button {Content="↻",FontSize=16,Foreground=Ink(white),Width=23,
-            Cursor=System.Windows.Input.Cursors.Hand,ToolTip="새로 고침",Template=metricButton.Template};
-        System.Windows.Automation.AutomationProperties.SetName(refresh,"새로 고침");
-        refresh.Click+=delegate {UpdateAll();};
-        queries.Children.Add(interval);
-        queries.Children.Add(updated);
-        queries.Children.Add(refresh);
-        var bar=Pair(control,queries);
-        bar.Margin=new Thickness(3,6,0,0);
-        bar.SizeChanged+=delegate {slider.Width=bar.ActualWidth<250?56:80;};
-        return bar;
+        ready=true;
+        LayoutWidget();
     }
-    const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string StartupName="AiMeter";
-    static readonly string StartupCommand="\""+System.Reflection.Assembly.GetExecutingAssembly().Location+"\"";
-
-    static bool StartupRegistration(string path,bool? enabled) {
-        using(var key=enabled.HasValue ? Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path)
-                                     : Microsoft.Win32.Registry.CurrentUser.OpenSubKey(path)) {
-            if(key==null) return false;
-            object existing=key.GetValue(StartupName);
-            if(existing!=null && !String.Equals(existing as string,StartupCommand,StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("다른 경로의 AiMeter 시작 항목이 이미 있습니다.");
-            if(enabled==true) key.SetValue(StartupName,StartupCommand);
-            if(enabled==false) key.DeleteValue(StartupName,false);
-            return key.GetValue(StartupName)!=null;
-        }
+    protected override void OnVisibleChanged(EventArgs e) {
+        base.OnVisibleChanged(e);
+        if(!ready) return;
+        if(!Visible) {clock.Stop();poll.Stop();return;}
+        body.Invalidate();
+        foreach(var pair in states.ToArray())
+            if((DateTime.Now-pair.Value.Queried).TotalMilliseconds>=poll.Interval) Refresh(pair.Key);
+        poll.Start();clock.Start();
     }
-    static void ConfigureStartup(Window dialog,CheckBox startup) {
-        try {startup.IsChecked=StartupRegistration(RunKey,null);}
-        catch(Exception ex) {
-            startup.IsEnabled=false;
-            startup.Tag="시작 항목을 확인할 수 없습니다";
-            startup.ToolTip=ex.Message;
-        }
-        startup.Click+=delegate {
-            bool requested=startup.IsChecked==true;
-            try {startup.IsChecked=StartupRegistration(RunKey,requested);}
-            catch(Exception ex) {
-                startup.IsChecked=!requested;
-                MessageBox.Show(dialog,"자동 실행 설정을 변경하지 못했습니다.\n"+ex.Message,
-                    "AI Meter",MessageBoxButton.OK,MessageBoxImage.Warning);
-            }
-        };
+    protected override void OnFormClosed(FormClosedEventArgs e) {
+        ready=false;
+        tray.Dispose();animation.Dispose();poll.Dispose();clock.Dispose();hints.Dispose();menu.Dispose();
+        if(settings!=null) settings.Dispose();
+        base.OnFormClosed(e);
     }
-    void OpenSettings() {
-        Window dialog;
-        using(var stream=typeof(Widget).Assembly.GetManifestResourceStream("Settings.xaml"))
-            dialog=(Window)System.Windows.Markup.XamlReader.Load(stream);
-        dialog.Owner=this;
-        dialog.MaxHeight=SystemParameters.WorkArea.Height-24;
-        ((Button)dialog.FindName("CloseButton")).Template=metricButton.Template;
-        ((Grid)dialog.FindName("Header")).MouseLeftButtonDown+=delegate {dialog.DragMove();};
-        ConfigureStartup(dialog,(CheckBox)dialog.FindName("Startup"));
-        var remaining=(RadioButton)dialog.FindName("Remaining");
-        var usage=(RadioButton)dialog.FindName("Used");
-        remaining.IsChecked=!used;
-        usage.IsChecked=used;
-        remaining.Click+=delegate {SetMetric(false);};
-        usage.Click+=delegate {SetMetric(true);};
-        var hints=new Dictionary<string,string> {
-            {"Codex","Codex CLI 로그인 · 사용 한도"},
-            {"Antigravity","agy 로그인 · 모델 그룹별 한도"},
-            {"Claude Code","상태 표시줄 연동 · 사용 한도"},
-            {"OpenRouter","API 키 · 크레딧 잔액"},
-            {"DeepSeek","API 키 · 통화별 잔액"},
-            {"Custom","custom.json · 직접 연결"}
-        };
-        var count=(TextBlock)dialog.FindName("Count");
-        Action updateCount=delegate {count.Text=states.Count+" / "+Meter.Sources.Length+" 선택";};
-        updateCount();
-        var sources=(StackPanel)dialog.FindName("Sources");
-        foreach(string source in Meter.Sources) {
-            var item=new CheckBox {Content=source,IsChecked=states.ContainsKey(source),Tag=hints[source]};
-            item.Click+=delegate {
-                if(item.IsChecked==true) {states[source]=new State();Refresh(source);}
-                else states.Remove(source);
-                updateCount();Draw();Save();
-            };
-            sources.Children.Add(item);
-        }
-        dialog.ShowDialog();
+    void KeepVisible() {
+        var area=Screen.FromControl(this).WorkingArea;
+        Left=Math.Max(area.Left,Math.Min(Left,area.Right-Width));
+        Top=Math.Max(area.Top,Math.Min(Top,area.Bottom-Height));
     }
-    void Menu(string label,Action act) {
-        var item=new MenuItem {Header=label};
-        item.Click+=delegate {act();};
-        ContextMenu.Items.Add(item);
+    void SetTransparency(int n) {
+        transparency=Math.Max(0,Math.Min(n,80));
+        Opacity=1-transparency/100d;
+        slider.AccessibleDescription=transparency+"%";
+        slider.Invalidate();
     }
+    void AdjustSlider(int x) {
+        SetTransparency((int)Math.Round(80d*(x-D(5))/(slider.Width-D(40))));
+    }
+    void PaintSlider(object sender,PaintEventArgs e) {
+        var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+        int width=slider.Width-D(40),y=slider.Height/2;
+        Box(g,new Rectangle(D(5),y-D(1),width,D(3)),Gray(97),D(2));
+        Box(g,new Rectangle(width*transparency/80,y-D(4),D(9),D(9)),Gray(208),D(5));
+        TextAt(g,transparency+"%",small,muted,new Rectangle(slider.Width-D(32),0,D(32),slider.Height),true);
+    }
+    void MetricLabel() {
+        metric.Text=(used?"사용률":"잔여율")+" ⇄";
+        metric.AccessibleName=used?"사용률 · 잔여율로 전환":"잔여율 · 사용률로 전환";
+        hints.SetToolTip(metric,used?"잔여율로 전환":"사용률로 전환");
+    }
+    void SetMetric(bool showUsed) {
+        if(used==showUsed) return;
+        used=showUsed;MetricLabel();from=weight;
+        if(SystemInformation.IsMenuAnimationEnabled) {elapsed.Restart();animation.Start();}
+        else {animation.Stop();weight=used?1:0;body.Invalidate();}
+        Save();
+    }
+    void Toggle() {mini=!mini;LayoutWidget();Save();}
     void Save() {
-        saveDelay.Stop();
-        var lines=new List<string>{Left.ToString(),Top.ToString()};
-        lines.Add("transparency="+Math.Round((1-Opacity)*100));
+        var lines=new List<string>{(Left/dpi).ToString(),(Top/dpi).ToString(),"transparency="+transparency};
         lines.AddRange(states.Keys);
         if(mini) lines.Add("mini");
         if(used) lines.Add("used");
         try {File.WriteAllLines(config,lines);} catch(IOException) {} catch(UnauthorizedAccessException) {}
     }
-    void Toggle() {mini=!mini;Draw();Save();}
-    void SetMetric(bool showUsed) {
-        if(used==showUsed) return;
-        double from=UsageWeight;
-        used=showUsed;
-        UpdateMetricLabel();
-        double target=used?1d:0d;
-        if(SystemParameters.ClientAreaAnimation && percentageRows.Count>0) {
-            var transition=new DoubleAnimation(from,target,TimeSpan.FromMilliseconds(420)) {
-                EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut},
-                FillBehavior=FillBehavior.Stop
-            };
-            BeginAnimation(UsageWeightProperty,transition);
-        } else BeginAnimation(UsageWeightProperty,null);
-        SetValue(UsageWeightProperty,target);
-        Save();
+
+    void OpenSettings() {
+        if(settings!=null) return;
+        string args;
+        using(var self=Process.GetCurrentProcess())
+            args="--settings "+self.Id+" "+Handle.ToInt64()+(used?" used":"");
+        foreach(string key in states.Keys) args+=" \""+key+"\"";
+        var child=new Process {StartInfo=new ProcessStartInfo(typeof(Widget).Assembly.Location,args) {
+            UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true
+        }};
+        // Keep the parent responsive and apply changes as the dialog emits them.
+        child.OutputDataReceived+=(s,e)=>{
+            if(!ready || IsDisposed) return;
+            try { BeginInvoke(new Action(delegate {
+                if(!ready) return;
+                if(e.Data==null) {
+                    Enabled=true;settings=null;child.Dispose();Activate();return;
+                }
+                if(e.Data=="used" || e.Data=="remaining") {SetMetric(e.Data=="used");return;}
+                if(e.Data.Length<2) return;
+                string key=e.Data.Substring(1);
+                if(!Meter.Sources.Contains(key)) return;
+                if(e.Data[0]=='+') {states[key]=new State();Refresh(key);}
+                else if(e.Data[0]=='-') states.Remove(key);
+                LayoutWidget();Save();
+            })); } catch(InvalidOperationException) {}
+        };
+        try {
+            child.Start();settings=child;Enabled=false;child.BeginOutputReadLine();
+        } catch(System.ComponentModel.Win32Exception) {
+            child.Dispose();Enabled=true;settings=null;
+            MessageBox.Show(this,"설정 창을 열 수 없습니다.",Text);
+        }
     }
     void UpdateAll() {
-        if(!IsVisible || states.Values.Any(s=>s.Busy)) return;
+        if(!Visible || states.Values.Any(s=>s.Busy)) return;
         foreach(string key in states.Keys.ToArray()) Refresh(key);
     }
     async void Refresh(string key) {
         State st=states[key];
         if(st.Busy) return;
         st.Busy=true;
-        if(st.Status!=null) st.Status.Text="조회 중…";
+        body.Invalidate();
         bool acquired=false;
         try {
             if(key=="Codex" || key=="Antigravity") {
                 await cliSlot.WaitAsync();
                 acquired=true;
                 State current;
-                if(!IsVisible || !states.TryGetValue(key,out current) || current!=st) return;
+                if(!Visible || !states.TryGetValue(key,out current) || current!=st) return;
             }
             DateTime time=DateTime.Now;
             st.Rows=await Task.Run(()=>Meter.Read(key,out time));
@@ -368,7 +295,7 @@ class Widget : Window {
         finally {
             if(acquired) cliSlot.Release();
             st.Busy=false;
-            if(IsVisible) Draw();
+            if(ready && Visible) LayoutWidget();
         }
     }
     static string Until(DateTimeOffset? reset) {
@@ -379,91 +306,118 @@ class Widget : Window {
         if(diff.Hours>0) return diff.Hours+"시간 "+diff.Minutes+"분";
         return diff.Minutes<1?"1분 미만":diff.Minutes+"분";
     }
-    void UpdateMetricLabel() {
-        metric.Text=used?"사용률":"잔여율";
-        metricButton.ToolTip=used?"잔여율로 전환":"사용률로 전환";
-        System.Windows.Automation.AutomationProperties.SetName(metricButton,metric.Text+" · "+metricButton.ToolTip);
+
+    int CardHeight(State state) {
+        return (mini?31:39)+(state.Error==null?0:16)+state.Rows.Count*(mini?19:23)
+            +state.Rows.Select(m=>m.Group).Distinct().Count(s=>!String.IsNullOrEmpty(s))*22;
     }
-    void Draw() {
-        Width=mini?260:316;
-        mode.Text=mini?"↗️":"↙️";
-        mode.ToolTip=mini?"기본 보기로 확대":"미니 보기로 축소";
-        UpdateMetricLabel();
-        var latest=states.Values.Select(s=>s.Queried).DefaultIfEmpty().Max();
+    DateTime latest;
+    void LayoutWidget() {
+        SuspendLayout();
+        latest=states.Values.Select(s=>s.Queried).DefaultIfEmpty().Max();
         updated.Text=latest==default(DateTime)?"":latest.ToString(latest.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm");
-        percentageRows.Clear();
-        countdowns.Clear();
-        body.Children.Clear();
-        if(states.Count==0) body.Children.Add(Text("⋯ → 설정에서 AI를 연결하세요",12,muted));
+        int width=D(mini?260:316);
+        int content=states.Count==0?D(35):states.Values.Sum(s=>D(CardHeight(s))+D(7));
+        int visible=Math.Min(content,(int)(Screen.FromControl(this).WorkingArea.Height*.72));
+        int height=D(74)+visible;
+        if(Width!=width || Height!=height || Region==null) {
+            ClientSize=new Size(width,height);
+            var old=Region;
+            using(var path=Round(ClientRectangle,D(17))) Region=new Region(path);
+            if(old!=null) old.Dispose();
+        }
+        KeepVisible();
+        MetricLabel();
+        logo.SetBounds(D(15),D(9),D(54),D(26));
+        metric.SetBounds(D(69),D(9),D(66),D(26));
+        mode.Text=mini?"↗":"↙";
+        mode.AccessibleName=mini?"기본 보기로 확대":"미니 보기로 축소";
+        hints.SetToolTip(mode,mode.AccessibleName);
+        mode.SetBounds(width-D(78),D(9),D(32),D(26));
+        more.SetBounds(width-D(46),D(9),D(32),D(26));
+        int y=height-D(33);
+        slider.SetBounds(D(17),y,D(mini?83:110),D(24));
+        refresh.SetBounds(width-D(42),y-D(2),D(30),D(28));
+        int timeWidth=D(updated.Text.Length>5?68:37);
+        updated.SetBounds(refresh.Left-timeWidth,y,timeWidth,D(24));
+        interval.SetBounds(updated.Left-D(49),y,D(49),D(24));
+        viewport.SetBounds(D(15),D(36),width-D(30),visible);
+        body.Size=new Size(viewport.Width-(content>visible?SystemInformation.VerticalScrollBarWidth:0),content);
+        ResumeLayout(true);
+        body.Invalidate();
+    }
+    void PaintCards(object sender,PaintEventArgs e) {
+        var g=e.Graphics;
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        tips.Clear();
+        var summary=new List<string>();
+        int y=0,w=body.Width;
+        if(states.Count==0) TextAt(g,"⋯ → 설정에서 AI를 연결하세요",normal,muted,body.ClientRectangle);
         foreach(string key in Meter.Sources.Where(states.ContainsKey)) {
-            var st=states[key];
-            var card=new StackPanel();
-            var name=Text(key,14,white);
-            name.FontWeight=FontWeights.SemiBold;
-            if(st.Updated!=default(DateTime)) name.ToolTip="데이터 시각  "+st.Updated.ToString("yyyy-MM-dd HH:mm");
-            var status=st.Rows.Any(r=>r.Snapshot)?"세션 기록":"";
-            if(st.Updated!=default(DateTime) && (latest-st.Updated).TotalMinutes>=poll.Interval.TotalMinutes)
-                status=(status+" "+st.Updated.ToString(st.Updated.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm")).Trim();
-            st.Status=Text(st.Busy?"조회 중…":status,11,muted);
-            card.Children.Add(Pair(name,st.Status));
-            if(st.Error!=null) card.Children.Add(Text(st.Error+(st.Rows.Count>0?" · 이전 값":""),11,"#FFAF83"));
-            foreach(var group in st.Rows.GroupBy(m=>m.Group)) {
+            var state=states[key];
+            summary.Add(key);
+            if(state.Error!=null) summary.Add(state.Error);
+            int h=D(CardHeight(state));
+            y+=D(7);
+            Box(g,new Rectangle(0,y,w,h),Gray(43),D(10));
+            int x=D(10),inner=w-2*x;
+            int top=y+D(mini?6:10);
+            var head=new Rectangle(x,top,inner,D(19));
+            TextAt(g,key,heading,white,head);
+            string status=state.Rows.Any(r=>r.Snapshot)?"세션 기록":"";
+            if(state.Updated!=default(DateTime)) {
+                tips.Add(new KeyValuePair<Rectangle,string>(head,"데이터 시각  "+state.Updated.ToString("yyyy-MM-dd HH:mm")));
+                if((latest-state.Updated).TotalMilliseconds>=poll.Interval)
+                    status=(status+" "+state.Updated.ToString(state.Updated.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm")).Trim();
+            }
+            TextAt(g,state.Busy?"조회 중…":status,small,muted,new Rectangle(x+D(97),top,inner-D(97),D(19)),true);
+            top+=D(19);
+            if(state.Error!=null) {
+                string error=state.Error+(state.Rows.Count>0?" · 이전 값":"");
+                TextAt(g,error,small,Color.FromArgb(255,175,131),new Rectangle(x,top,inner,D(16)));
+                top+=D(16);
+            }
+            foreach(var group in state.Rows.GroupBy(m=>m.Group)) {
                 if(!String.IsNullOrEmpty(group.Key)) {
-                    var sub=Text(group.Key,12,"#CBCBCB");
-                    sub.Margin=new Thickness(0,6,0,0);
-                    sub.ToolTip=group.Key;
-                    card.Children.Add(sub);
+                    summary.Add(group.Key);
+                    top+=D(6);
+                    var sub=new Rectangle(x,top,inner,D(16));
+                    TextAt(g,group.Key,normal,Gray(203),sub);
+                    tips.Add(new KeyValuePair<Rectangle,string>(sub,group.Key));
+                    top+=D(16);
                 }
                 foreach(var m in group.OrderBy(m=>m.Label=="5시간"?0:1)) {
-                    var label=Text(m.Label,12,muted);
-                    label.Width=48;
-                    label.HorizontalAlignment=HorizontalAlignment.Left;
-                    if(!m.Remaining.HasValue) {card.Children.Add(Pair(label,Text(m.Amount,13,bright)));continue;}
-                    double left=m.Remaining.Value;
-                    var color=left<=10?"#FF9999":left<=30?"#FFD08A":"#D5D5D5";
-                    var value=Text("",12,left<=30?color:bright);
-                    value.FontWeight=FontWeights.SemiBold;
-                    value.Width=57;
-                    value.TextAlignment=TextAlignment.Right;
-                    var track=new Border {Height=5,CornerRadius=new CornerRadius(3),Background=Ink("#505050"),VerticalAlignment=VerticalAlignment.Center};
-                    var scale=new ScaleTransform(1,1);
-                    var fill=new Border {Background=Ink(color),CornerRadius=new CornerRadius(3),RenderTransform=scale};
-                    track.Child=fill;
-                    Action<double> render=weight=>{
-                        double pct=left*(1-weight)+(100-left)*weight;
-                        scale.ScaleX=pct/100;
-                        value.Text=(pct>0 && pct<.01?"<0.01":pct.ToString("0.##"))+"%";
-                    };
-                    percentageRows.Add(render);
-                    render(UsageWeight);
-                    var line=new DockPanel {Margin=new Thickness(0,mini?3:7,0,0)};
-                    DockPanel.SetDock(value,Dock.Right);
-                    line.Children.Add(label);
-                    line.Children.Add(value);
-                    TextBlock reset=null;
-                    if(!mini) {
-                        reset=Text("",11,m.Reset.HasValue?white:muted);
-                        reset.Width=82;
-                        reset.TextAlignment=TextAlignment.Right;
-                        DockPanel.SetDock(reset,Dock.Right);
-                        line.Children.Add(reset);
-                    }
-                    line.Children.Add(track);
-                    Action update=delegate {
-                        string remaining=Until(m.Reset);
-                        if(reset!=null && reset.Text!=remaining) reset.Text=remaining;
-                    };
-                    update();
-                    if(!mini && m.Reset.HasValue) countdowns.Add(update);
-                    line.ToolTip="초기화 정보 없음";
-                    if(m.Reset.HasValue) line.ToolTipOpening+=delegate {
-                        line.ToolTip="한도 초기화까지 "+Until(m.Reset)+"  ·  "+m.Reset.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
-                    };
-                    card.Children.Add(line);
+                    top+=D(mini?3:7);
+                    var line=new Rectangle(x,top,inner,D(16));
+                    DrawRow(g,m,line);
+                    if(!animation.Enabled) summary.Add(m.Label+" "+(m.Remaining.HasValue?
+                        Percent(used?100-m.Remaining.Value:m.Remaining.Value)+" "+Until(m.Reset):m.Amount));
+                    top+=D(16);
                 }
             }
-            body.Children.Add(new Border {Child=card,Background=Ink("#2B2B2B"),CornerRadius=new CornerRadius(10),
-                Padding=new Thickness(10,mini?6:10,10,mini?6:10),Margin=new Thickness(0,7,0,0)});
+            y+=h;
         }
+        if(!animation.Enabled) body.AccessibleName=String.Join("  ",summary);
+    }
+    static string Percent(double pct) {return (pct>0 && pct<.01?"<0.01":pct.ToString("0.##"))+"%";}
+    void DrawRow(Graphics g,Meter m,Rectangle line) {
+        int y=line.Y,h=line.Height;
+        TextAt(g,m.Label,normal,muted,new Rectangle(line.X,y,D(46),h));
+        if(!m.Remaining.HasValue) {TextAt(g,m.Amount,bold,Color.White,line,true);return;}
+        double left=m.Remaining.Value,pct=left*(1-weight)+(100-left)*weight;
+        var color=left<=10?Color.FromArgb(255,153,153):left<=30?Color.FromArgb(255,208,138):Gray(213);
+        string percent=Percent(pct);
+        TextAt(g,percent,bold,left<=30?color:Color.White,line,true);
+        int end=line.Right-D(57);
+        if(!mini) {
+            end-=D(82);
+            TextAt(g,Until(m.Reset),small,m.Reset.HasValue?white:muted,new Rectangle(end,y,D(82),h),true);
+        }
+        var rail=new Rectangle(line.X+D(48),y+D(6),end-line.X-D(48),D(5));
+        Box(g,rail,Gray(80),D(3));
+        rail.Width=(int)Math.Round(rail.Width*pct/100);
+        Box(g,rail,color,D(3));
+        tips.Add(new KeyValuePair<Rectangle,string>(line,m.Reset.HasValue?
+            "한도 초기화까지 "+Until(m.Reset)+"  ·  "+m.Reset.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm"):"초기화 정보 없음"));
     }
 }
