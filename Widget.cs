@@ -23,6 +23,8 @@ class Widget : Window {
     readonly DispatcherTimer poll=new DispatcherTimer {Interval=TimeSpan.FromMinutes(3)};
     readonly DispatcherTimer saveDelay=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(300)};
     readonly TextBlock mode;
+    readonly TextBlock updated=Text("",10,muted);
+    readonly TextBlock metric=Text("",11,mint);
     bool mini,used;
     const string muted="#A2B1C7", white="#F0F5FF", mint="#65E3C2";
 
@@ -88,21 +90,26 @@ class Widget : Window {
         Menu("종료",Close);
         var links=new StackPanel {Orientation=Orientation.Horizontal};
         links.Children.Add(ActionLink("↻","새로 고침",UpdateAll));
-        mode=ActionLink("미니","보기 전환",Toggle);
-        mode.FontSize=12;
+        mode=ActionLink("","보기 전환",Toggle);
+        mode.FontFamily=new FontFamily("Segoe UI Emoji, Segoe UI Symbol");
+        mode.FontSize=15;
         mode.Foreground=Ink(mint);
         links.Children.Add(mode);
         links.Children.Add(ActionLink("⋯","메뉴",delegate {ContextMenu.PlacementTarget=this;ContextMenu.IsOpen=true;}));
         var logo=Text("AI Meter",12,muted);
         logo.FontWeight=FontWeights.SemiBold;
-        var head=Pair(logo,links);
+        var title=new StackPanel {Orientation=Orientation.Horizontal};
+        updated.Margin=new Thickness(7,1,0,0);
+        title.Children.Add(logo);
+        title.Children.Add(updated);
+        var head=Pair(title,links);
         head.Background=Brushes.Transparent;
         head.MouseLeftButtonDown+=(s,e)=>{if(e.ClickCount==2)Toggle();else {DragMove();Save();}};
         var layout=new StackPanel();
         layout.Children.Add(head);
         layout.Children.Add(new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=area.Height*.72});
-        layout.Children.Add(TransparencyBar(settings));
-        Content=new Border {CornerRadius=new CornerRadius(17),Padding=new Thickness(14,10,14,14),Background=Ink("#141B29"),
+        layout.Children.Add(Footer(settings));
+        Content=new Border {CornerRadius=new CornerRadius(17),Padding=new Thickness(14,10,14,9),Background=Ink("#141B29"),
             BorderBrush=Ink("#344259"),BorderThickness=new Thickness(1),Child=layout};
         tray.Icon=System.Drawing.SystemIcons.Information;
         tray.Text=Title;
@@ -118,16 +125,37 @@ class Widget : Window {
             Top=Math.Min(Top,area.Bottom-ActualHeight);};
         Draw();
     }
-    FrameworkElement TransparencyBar(string[] settings) {
+    FrameworkElement Footer(string[] settings) {
         var slider=new Slider {Minimum=0,Maximum=80,TickFrequency=1,IsSnapToTickEnabled=true,
-            IsMoveToPointEnabled=true,Margin=new Thickness(10,0,8,0),VerticalAlignment=VerticalAlignment.Center};
+            IsMoveToPointEnabled=true,Width=80,Height=20,VerticalAlignment=VerticalAlignment.Center};
+        // Keep the full track clickable while drawing a thin rail and a small thumb.
+        slider.Template=(ControlTemplate)System.Windows.Markup.XamlReader.Parse(@"
+            <ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation'
+                             xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Slider'>
+              <Grid Background='Transparent'>
+                <Border Height='3' Background='#46566F' CornerRadius='1.5' Margin='5,0'/>
+                <Track x:Name='PART_Track'>
+                  <Track.Thumb>
+                    <Thumb Width='12' Cursor='Hand'>
+                      <Thumb.Template>
+                        <ControlTemplate TargetType='Thumb'>
+                          <Grid Background='Transparent'>
+                            <Ellipse Width='9' Height='9' Fill='#B7C8DE'/>
+                          </Grid>
+                        </ControlTemplate>
+                      </Thumb.Template>
+                    </Thumb>
+                  </Track.Thumb>
+                </Track>
+              </Grid>
+            </ControlTemplate>");
         System.Windows.Automation.AutomationProperties.SetName(slider,"투명도");
         int percent;
         var saved=settings.FirstOrDefault(s=>s.StartsWith("transparency="));
         if(saved!=null && int.TryParse(saved.Split('=')[1],out percent)) slider.Value=percent;
         Opacity=1-slider.Value/100;
-        var value=Text(slider.Value+"%",11,white);
-        value.Width=32;
+        var value=Text(slider.Value+"%",10,muted);
+        value.Width=26;
         value.TextAlignment=TextAlignment.Right;
         slider.ValueChanged+=delegate {
             Opacity=1-slider.Value/100;
@@ -135,11 +163,20 @@ class Widget : Window {
             saveDelay.Stop();
             saveDelay.Start();
         };
-        var bar=new DockPanel {Margin=new Thickness(3,6,3,0)};
-        DockPanel.SetDock(value,Dock.Right);
-        bar.Children.Add(Text("투명도",11,muted));
-        bar.Children.Add(value);
-        bar.Children.Add(slider);
+        var bar=new Grid {Margin=new Thickness(3,6,3,0)};
+        metric.HorizontalAlignment=HorizontalAlignment.Left;
+        metric.ToolTip="설정에서 사용률과 잔여율을 전환할 수 있습니다";
+        bar.Children.Add(metric);
+        var control=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center,
+            ToolTip="위젯 투명도 (0~80%)"};
+        control.Children.Add(Text("◐",12,muted));
+        control.Children.Add(slider);
+        control.Children.Add(value);
+        bar.Children.Add(control);
+        var interval=Text(poll.Interval.TotalMinutes+"분마다",11,muted);
+        interval.HorizontalAlignment=HorizontalAlignment.Right;
+        interval.ToolTip="자동 새로 고침 간격";
+        bar.Children.Add(interval);
         return bar;
     }
     void OpenSettings() {
@@ -217,8 +254,12 @@ class Widget : Window {
     }
     void Draw() {
         Width=mini?260:316;
-        mode.Text=mini?"기본":"미니";
-        mode.ToolTip=mode.Text+" 보기로 전환";
+        mode.Text=mini?"↗️":"↙️";
+        mode.ToolTip=mini?"기본 보기로 확대":"미니 보기로 축소";
+        metric.Text=used?"사용률":"잔여율";
+        var latest=states.Values.Select(s=>s.Updated).DefaultIfEmpty().Max();
+        updated.Text=latest==default(DateTime)?"":latest.ToString(latest.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm");
+        updated.ToolTip="가장 최근 데이터 시각";
         body.Children.Clear();
         if(states.Count==0) body.Children.Add(Text("⋯ → 설정에서 AI를 연결하세요",12,muted));
         foreach(string key in Meter.Sources.Where(states.ContainsKey)) {
@@ -226,9 +267,11 @@ class Widget : Window {
             var card=new StackPanel();
             var name=Text(key,14,white);
             name.FontWeight=FontWeights.SemiBold;
-            var stamp=st.Updated==default(DateTime)?"":st.Updated.ToString(st.Updated.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm");
-            if(st.Rows.Any(r=>r.Snapshot)) stamp="세션 기록 "+stamp;
-            card.Children.Add(Pair(name,Text(st.Busy?"조회 중…":stamp,11,muted)));
+            if(st.Updated!=default(DateTime)) name.ToolTip="데이터 시각  "+st.Updated.ToString("yyyy-MM-dd HH:mm");
+            var status=st.Rows.Any(r=>r.Snapshot)?"세션 기록":"";
+            if(st.Updated!=default(DateTime) && (latest-st.Updated).TotalMinutes>=poll.Interval.TotalMinutes)
+                status=(status+" "+st.Updated.ToString(st.Updated.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm")).Trim();
+            card.Children.Add(Pair(name,Text(st.Busy?"조회 중…":status,11,muted)));
             if(st.Error!=null) card.Children.Add(Text(st.Error+(st.Rows.Count>0?" · 이전 값":""),11,"#FFAF83"));
             foreach(var group in st.Rows.GroupBy(m=>m.Group)) {
                 if(!String.IsNullOrEmpty(group.Key)) {
@@ -264,15 +307,12 @@ class Widget : Window {
                         line.Children.Add(reset);
                     }
                     line.Children.Add(track);
-                    line.ToolTip=m.Reset.HasValue?"초기화  "+m.Reset.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm"):"초기화 정보 없음";
+                    line.ToolTip=m.Reset.HasValue?"한도 초기화까지 "+Until(m.Reset)+"  ·  "+m.Reset.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm"):"초기화 정보 없음";
                     card.Children.Add(line);
                 }
             }
             body.Children.Add(new Border {Child=card,Background=Ink("#202C3E"),CornerRadius=new CornerRadius(10),
                 Padding=new Thickness(10,mini?6:10,10,mini?6:10),Margin=new Thickness(0,7,0,0)});
         }
-        var foot=Text((used?"사용률":"잔여율")+(mini?"":"   ·   초기화까지")+"      /      3분마다 조회",11,muted);
-        foot.Margin=new Thickness(3,9,0,0);
-        body.Children.Add(foot);
     }
 }
