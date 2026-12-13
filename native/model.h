@@ -5,6 +5,8 @@
 #include <ctime>
 #include <string>
 #include <vector>
+#include <map>
+#include <unordered_set>
 
 using std::wstring;
 using std::vector;
@@ -37,23 +39,46 @@ struct Row {
 struct Source {
     wstring name;
     bool selected=false;
+    std::unordered_set<wstring> collapsed;
+    std::map<wstring,wstring> periods;
+    bool folded(const wstring& group) const {
+        return !group.empty() && collapsed.find(group)!=collapsed.end();
+    }
+    void toggleGroup(const wstring& group) {
+        if(!collapsed.erase(group)) collapsed.insert(group);
+    }
+    bool paired(size_t i) const {
+        return i+1<rows.size() && rows[i].group==rows[i+1].group &&
+            rows[i].left>=0 && rows[i+1].left>=0 &&
+            rows[i].label==L"5시간" && rows[i+1].label==L"주간";
+    }
     vector<Row> rows;
     wstring error;
     time_t dataTime=0,queried=0;
+    int dataMillis=0;
+    bool newerThan(time_t seconds,int millis) const {
+        return dataTime>seconds || (dataTime==seconds && dataMillis>millis);
+    }
     explicit Source(const wchar_t* n):name(n) {}
 
     // Retain the last successful reading on failure.
     bool accept(const wstring& message,time_t now) {
         vector<Row> next;
         time_t stamp=0;
+        int millis=0;
         error=L"조회 실패 · 연결 확인";
         for(auto& line:split(message,L'\n')) {
             if(!line.empty() && line.back()==L'\r') line.pop_back();
             if(line.empty()) continue;
             auto f=split(line,L'\t');
             if(f[0]==L"error" && f.size()==2) {error=f[1];return true;}
-            if(f[0]==L"time" && f.size()==2) {
+            if(f[0]==L"time" && (f.size()==2 || f.size()==3)) {
                 stamp=wcstoll(f[1].c_str(),nullptr,10);
+                millis=0;
+                if(f.size()==3) {
+                    if(f[2].empty() || f[2].size()>3 || f[2].find_first_not_of(L"0123456789")!=wstring::npos) return true;
+                    millis=_wtoi(f[2].c_str());
+                }
                 continue;
             }
             if(f[0]!=L"row" || f.size()!=7) return true;
@@ -68,17 +93,21 @@ struct Source {
             next.push_back(std::move(r));
         }
         if(!stamp || next.empty()) return true;
+        if(name==L"Codex" && next.front().snapshot && (stamp>now || (!rows.empty() && (stamp<dataTime || (stamp==dataTime && millis<=dataMillis))))) {
+            error=L"더 새로운 세션 기록 없음";
+            return true;
+        }
         bool changed=next.size()!=rows.size() || !std::equal(next.begin(),next.end(),rows.begin(),
             [](const Row& a,const Row& b){return a.sameUsage(b);});
         rows.swap(next);
-        queried=now;dataTime=stamp;error.clear();
+        queried=now;dataTime=stamp;dataMillis=millis;error.clear();
         return changed;
     }
 };
 
 inline bool freshSnapshot(const Source& prior,const Source& sample,time_t now) {
     if(!sample.error.empty() || sample.rows.empty() || sample.rows.size()!=prior.rows.size() ||
-       sample.dataTime<=prior.dataTime || sample.dataTime>now || now-sample.dataTime>180) return false;
+       !sample.newerThan(prior.dataTime,prior.dataMillis) || sample.dataTime>now || now-sample.dataTime>180) return false;
     for(size_t j=0;j<sample.rows.size();j++) {
         const auto& a=prior.rows[j];
         const auto& b=sample.rows[j];
@@ -92,13 +121,22 @@ struct PauseState {
     bool paused() const {return hidden || locked || suspended;}
 };
 constexpr int intervals[]={1,3,5,10,15};
+constexpr int idleSeconds=30*60;
 struct ProviderPlan {
     int minutes=3;
     time_t lastActivity=0,lastAttempt=0,lastDirect=0,next=0;
     bool watching=false,waking=false;
-    bool idle(time_t now) const {return now>=lastActivity+1800;}
+    bool idle(time_t now) const {return now>=lastActivity+idleSeconds;}
     bool due(time_t now) const {return !idle(now) && next<=now;}
-    time_t deadline() const {return min(next,lastActivity+1800);}
+    time_t deadline() const {return min(next,lastActivity+idleSeconds);}
+    bool scheduled(time_t now) const {
+        return next>now && next<lastActivity+idleSeconds;
+    }
+    int remaining(time_t now,int pixels) const {
+        if(!scheduled(now)) return 0;
+        int period=waking?12:60*minutes;
+        return int(min<time_t>(pixels,((next-now)*pixels+period-1)/period));
+    }
     void interval(int value) {
         for(int m:intervals) if(m==value) {
             minutes=m;

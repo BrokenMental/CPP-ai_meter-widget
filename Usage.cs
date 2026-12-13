@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -17,7 +18,7 @@ class Meter {
     public DateTimeOffset? Reset;
 
     public static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AiMeter");
-    public static readonly string[] Sources = { "Codex", "Antigravity", "Claude Code", "OpenRouter", "DeepSeek", "Custom" };
+    public static readonly string[] Sources = { "Codex", "Antigravity", "Claude Code", "OpenRouter", "DeepSeek", "Custom", "GitHub Copilot" };
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     static Map Parse(string json) { return new JavaScriptSerializer().Deserialize<Map>(json); }
     static double Number(object v) {
@@ -74,6 +75,21 @@ class Meter {
                 w.TryGetValue("resets_at",out reset);
                 rows.Add(Quota("",p.Key=="five_hour"?"5시간":p.Key=="seven_day"?"주간":p.Key,100-Number(w["used_percentage"]),reset));
             }
+        } else if (source=="GitHub Copilot") {
+            double credits=0;
+            bool found=false,otherUnit=false;
+            foreach(Map item in (System.Collections.IEnumerable)root["usageItems"]) {
+                if(!((string)item["product"]).StartsWith("Copilot",StringComparison.OrdinalIgnoreCase)) continue;
+                object unit;
+                if(!item.TryGetValue("unitType",out unit) || unit as string!="ai-credits") {
+                    otherUnit=true;
+                    continue;
+                }
+                found=true;
+                credits+=Number(item["grossQuantity"]);
+            }
+            if(otherUnit && !found) throw new InvalidDataException("AI 크레딧 단위의 사용량 없음");
+            rows.Add(new Meter {Label="월 사용", Amount=credits.ToString("#,0.####",Inv)+" credits"});
         } else if (source=="OpenRouter") {
             var d=(Map)root["data"];
             rows.Add(new Meter {Label="잔액",Amount="$"+(Number(d["total_credits"])-Number(d["total_usage"])).ToString("0.00##",Inv)});
@@ -158,7 +174,7 @@ class Meter {
                     }
                     // Separate any console encoding preamble from the first JSON line.
                     Send(p,"");
-                    Rpc(p,1,"initialize",new {clientInfo=new {name="ai_meter",version="1.0",title="AI Meter"}});
+                    Rpc(p,1,"initialize",new {clientInfo=new {name="ai_meter",version="1.0",title="AI Meter Widget"}});
                     Send(p,"{\"method\":\"initialized\"}");
                     return Rpc(p,2,"account/rateLimits/read",null);
                 });
@@ -173,44 +189,167 @@ class Meter {
             }
         }
     }
+    // Scan backwards, stopping as soon as a recent reading is found.
+    internal static IEnumerable<string> TailLines(Stream stream) {
+        long end=stream.Length, floor=Math.Max(0,end-524288);
+        byte[] block=new byte[16384], line=new byte[32768];
+        int length=0;
+        while(end>floor) {
+            int count=(int)Math.Min(block.Length,end-floor);
+            end-=count;
+            stream.Position=end;
+            for(int pos=0;pos<count;) {
+                int read=stream.Read(block,pos,count-pos);
+                if(read==0) yield break;
+                pos+=read;
+            }
+            for(int i=count-1;i>=0;i--) {
+                if(block[i]=='\n') {
+                    if(length>0 && length<=line.Length)
+                        yield return Encoding.UTF8.GetString(line,line.Length-length,length);
+                    length=0;
+                } else if(++length<=line.Length) line[line.Length-length]=block[i];
+            }
+        }
+        if(floor==0 && length>0 && length<=line.Length)
+            yield return Encoding.UTF8.GetString(line,line.Length-length,length);
+    }
     static List<Meter> RecentCodex(out DateTime time) {
         string root=Environment.GetEnvironmentVariable("CODEX_HOME") ??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
-        var now=DateTime.Now;
+        return RecentCodex(root,DateTime.Now,out time,Path.Combine(Home,"session-index-v1.txt"));
+    }
+    static List<Meter> SnapshotRows(string line,out DateTimeOffset timestamp) {
+        timestamp=default(DateTimeOffset);
+        if(!line.Contains("\"token_count\"") || !line.Contains("\"rate_limits\"")) return null;
+        try {
+            var entry=Parse(line);
+            var payload=entry["payload"] as Map;
+            if(payload==null || payload["type"] as string!="token_count") return null;
+            var limits=payload["rate_limits"] as Map;
+            if(limits==null || (limits.ContainsKey("limit_id") && limits["limit_id"] as string!="codex")) return null;
+            if(!DateTimeOffset.TryParse(entry["timestamp"] as string,Inv,DateTimeStyles.None,out timestamp)) return null;
+            var rows=new List<Meter>();
+            foreach(string key in new[]{"primary","secondary"}) {
+                object val,reset;
+                if(!limits.TryGetValue(key,out val) || val==null) continue;
+                var w=val as Map;
+                if(w==null) return null;
+                int minutes=Convert.ToInt32(w["window_minutes"]);
+                double used=Number(w["used_percent"]);
+                if(minutes<=0 || used<0 || used>100) return null;
+                w.TryGetValue("resets_at",out reset);
+                var row=Quota("",Period(minutes),100-used,reset);
+                row.Snapshot=true;
+                rows.Add(row);
+            }
+            return rows.Count==0?null:rows;
+        } catch(Exception e) {
+            // The active session may end halfway through a JSON record.
+            if(e is ArgumentException || e is InvalidOperationException || e is KeyNotFoundException ||
+               e is FormatException || e is OverflowException || e is InvalidCastException) return null;
+            throw;
+        }
+    }
+    // Helpers are short-lived. Keep only file fingerprints and reading times between runs.
+    static string IndexChecksum(string body) {
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(body)));
+    }
+    static Dictionary<string,long> ReadIndex(string path,out bool rebuild) {
+        rebuild=false;
+        var empty=new Dictionary<string,long>();
+        if(path==null || !File.Exists(path)) return empty;
+        rebuild=true;
+        try {
+            if(new FileInfo(path).Length>4096) return empty;
+            string data=File.ReadAllText(path);
+            int split=data.IndexOf('\n');
+            if(split!=44) return empty;
+            string body=data.Substring(split+1);
+            if(IndexChecksum(body)!=data.Substring(0,split)) return empty;
+            var index=new Dictionary<string,long>();
+            if(body.Length>0) foreach(string line in body.Split('\n')) {
+                var pair=line.Split(' ');
+                long ticks;
+                if(pair.Length!=2 || pair[0].Length!=44 || index.ContainsKey(pair[0]) ||
+                    !long.TryParse(pair[1],NumberStyles.None,Inv,out ticks) || ticks>DateTime.MaxValue.Ticks)
+                    return empty;
+                index.Add(pair[0],ticks);
+            }
+            rebuild=false;
+            return index;
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
+        return empty;
+    }
+    static void SaveIndex(string path,Dictionary<string,long> index) {
+        try {
+            string body=String.Join("\n",index.Select(p=>p.Key+" "+p.Value.ToString(Inv)));
+            // This disposable index is validated in full on every read, including after interrupted writes.
+            File.WriteAllText(path,IndexChecksum(body)+"\n"+body);
+        } catch(IOException) {} catch(UnauthorizedAccessException) {}
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct FileBasicInfo {
+        public long Creation,Access,Write,Change;
+        public uint Attributes;
+    }
+    [DllImport("kernel32.dll")]
+    static extern bool GetFileInformationByHandleEx(Microsoft.Win32.SafeHandles.SafeFileHandle handle,
+        int infoClass,out FileBasicInfo info,int size);
+    static string SessionKey(FileStream file,System.Security.Cryptography.HashAlgorithm hash) {
+        // A replacement can preserve length, creation time and last write time.
+        FileBasicInfo info;
+        if(!GetFileInformationByHandleEx(file.SafeFileHandle,0,out info,Marshal.SizeOf(typeof(FileBasicInfo))) ||
+           info.Change<=0) return null;
+        string id=file.Name+"|"+info.Creation+"|"+info.Write+"|"+info.Change+"|"+file.Length;
+        return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(id)));
+    }
+    internal static List<Meter> RecentCodex(string root,DateTime now,out DateTime time,string cache=null) {
+        var files=new List<FileInfo>();
         for(int day=0;day<8;day++) {
             var dir=new DirectoryInfo(Path.Combine(root,"sessions",now.AddDays(-day).ToString("yyyy/MM/dd",Inv)));
             if(!dir.Exists) continue;
-            foreach(var file in dir.EnumerateFiles("rollout-*.jsonl").OrderByDescending(f=>f.LastWriteTimeUtc).Take(4)) {
+            try {files.AddRange(dir.EnumerateFiles("rollout-*.jsonl").OrderByDescending(f=>f.LastWriteTimeUtc).Take(4));}
+            catch(IOException) {} catch(UnauthorizedAccessException) {}
+        }
+        bool rebuild;
+        var old=ReadIndex(cache,out rebuild);
+        var cutoff=new DateTimeOffset(now);
+        var next=new Dictionary<string,long>();
+        List<Meter> best=null;
+        DateTimeOffset latest=DateTimeOffset.MinValue;
+        using(var hash=System.Security.Cryptography.SHA256.Create()) {
+            // Always read the active file. Avoid rewriting the index on every append.
+            var ordered=files.OrderByDescending(f=>f.LastWriteTimeUtc).ToArray();
+            foreach(var file in ordered) {
                 try {
-                    string tail;
-                    using(var fs=file.Open(FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
-                    using(var reader=new StreamReader(fs)) {
-                        fs.Position=Math.Max(0,fs.Length-524288);
-                        tail=reader.ReadToEnd();
-                    }
-                    foreach(var line in tail.Split('\n').Reverse()) {
-                        if(!line.Contains("\"type\":\"token_count\"") || !line.Contains("\"rate_limits\":{") || line.Length>32768) continue;
-                        var entry=Parse(line);
-                        var payload=(Map)entry["payload"];
-                        if((string)payload["type"]!="token_count") continue;
-                        var limits=(Map)payload["rate_limits"];
-                        if(limits.ContainsKey("limit_id") && (string)limits["limit_id"]!="codex") continue;
-                        var rows=new List<Meter>();
-                        foreach(string key in new[]{"primary","secondary"}) {
-                            object val;
-                            if(!limits.TryGetValue(key,out val) || val==null) continue;
-                            var w=(Map)val;
-                            var row=Quota("",Period(Convert.ToInt32(w["window_minutes"])),100-Number(w["used_percent"]),w["resets_at"]);
-                            row.Snapshot=true;
-                            rows.Add(row);
+                    using(var fs=file.Open(FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
+                        string key=cache!=null && file!=ordered[0]?SessionKey(fs,hash):null;
+                        long ticks;
+                        if(key!=null && old.TryGetValue(key,out ticks) && (ticks==0 || (best!=null && ticks<=latest.UtcTicks))) {
+                            next[key]=ticks;
+                            continue;
                         }
-                        if(rows.Count==0) continue;
-                        time=DateTimeOffset.Parse((string)entry["timestamp"],Inv).LocalDateTime;
-                        return rows;
+                        long reading=0;
+                        foreach(var line in TailLines(fs)) {
+                            DateTimeOffset stamp;
+                            var rows=SnapshotRows(line,out stamp);
+                            if(rows==null) continue;
+                            // A future record can become valid without the file changing.
+                            if(stamp>cutoff) {key=null;continue;}
+                            reading=stamp.UtcTicks;
+                            if(best==null || stamp>latest) {best=rows; latest=stamp;}
+                            break;
+                        }
+                        if(key!=null && key==SessionKey(fs,hash)) next[key]=reading;
                     }
-                } catch(IOException) {} catch(ArgumentException) {} catch(KeyNotFoundException) {}
+                } catch(IOException) {} catch(UnauthorizedAccessException) {}
             }
         }
+        if(cache!=null && (rebuild || old.Count!=next.Count || next.Any(p=>!old.ContainsKey(p.Key) || old[p.Key]!=p.Value)))
+            SaveIndex(cache,next);
+        if(best!=null) {time=latest.LocalDateTime;return best;}
         throw new InvalidDataException("Codex 로그인 및 연결 확인");
     }
     public static List<Meter> Read(string source,out DateTime time) {
@@ -225,10 +364,22 @@ class Meter {
             } catch(Exception) {return RecentCodex(out time);}
         }
         if (source=="Antigravity") json=Cli(false);
-        else if (source=="OpenRouter" || source=="DeepSeek") {
-            string key=Environment.GetEnvironmentVariable(source.ToUpperInvariant()+"_API_KEY");
-            if (String.IsNullOrWhiteSpace(key)) throw new InvalidDataException(source.ToUpperInvariant()+"_API_KEY 필요");
-            var req=(HttpWebRequest)WebRequest.Create(source=="OpenRouter"?"https://openrouter.ai/api/v1/credits":"https://api.deepseek.com/user/balance");
+        else if (source=="GitHub Copilot" || source=="OpenRouter" || source=="DeepSeek") {
+            bool github=source=="GitHub Copilot";
+            string user=Environment.GetEnvironmentVariable("AIMETER_GITHUB_USER");
+            if(github && (String.IsNullOrEmpty(user) || !user.All(c=>Char.IsLetterOrDigit(c) || c=='-')))
+                throw new InvalidDataException("AIMETER_GITHUB_USER 필요");
+            string variable=github?"AIMETER_GITHUB_TOKEN":source.ToUpperInvariant()+"_API_KEY";
+            string key=Environment.GetEnvironmentVariable(variable);
+            if (String.IsNullOrWhiteSpace(key)) throw new InvalidDataException(variable+" 필요");
+            var req=(HttpWebRequest)WebRequest.Create(github?
+                "https://api.github.com/users/"+user+"/settings/billing/ai_credit/usage":
+                source=="OpenRouter"?"https://openrouter.ai/api/v1/credits":"https://api.deepseek.com/user/balance");
+            if(github) {
+                req.UserAgent="AI-Meter";
+                req.Accept="application/vnd.github+json";
+                req.Headers["X-GitHub-Api-Version"]="2026-03-10";
+            }
             req.AllowAutoRedirect=false;
             req.Timeout=req.ReadWriteTimeout=12000;
             req.Headers["Authorization"]="Bearer "+key;

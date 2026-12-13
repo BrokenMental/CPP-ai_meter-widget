@@ -7,44 +7,137 @@
 #include <shellapi.h>
 #include <wtsapi32.h>
 #include <cstdio>
+#include <cerrno>
+#include <optional>
+#include <string_view>
+#include <unordered_set>
 #include <climits>
 #include "model.h"
 #include "child.h"
 #include "activity.h"
 
 namespace {
-constexpr UINT Tray=WM_APP+1;
-enum Timer {Poll=1, Clock, Motion, ReadPipe};
+constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2;
+HICON meterIcon(HINSTANCE app,int size) {
+    return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
+}
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy};
 enum Action {Settings=1, Refresh, Hide, Exit};
 constexpr COLORREF bg=RGB(28,28,28),card=RGB(43,43,43),muted=RGB(179,179,179),
     white=RGB(227,227,227),bright=RGB(255,255,255),gray=RGB(213,213,213);
-constexpr int header=36,footer=38;
+constexpr int header=24,footer=38,ringRadius=40;
 HWND win,tip;
 NOTIFYICONDATAW tray{};
 TOOLINFOW tipInfo{};
 wstring tipText,config,helper;
 UINT taskbarCreated;
-HFONT fonts[6]{};
+constexpr int fontSizes[]={11,12,12,14,16,12,10,18,11,13,11,9};
+HFONT fonts[std::size(fontSizes)]{};
 int dpi=96,width,height,viewHeight,scroll=0,maxScroll=0;
 int px(int n) {return MulDiv(n,dpi,96);}
 int unit(int n) {return MulDiv(n,96,dpi);}
 int transparency=0;
-bool mini=false,used=false,sliding=false,testing=false;
+enum View {Full,Mini,Simple};
+View view=Full;
+int firstRing=0,ringLimit=0,wheelDelta=0;
+bool used=false,sliding=false,testing=false;
 int startX=INT_MIN,startY=INT_MIN;
 double weight=0,from=0;
 ULONGLONG motionStart=0;
 bool moving=false;
 PauseState schedule;
-Child worker,dialog;
-std::array<Source,6> sources={Source(L"Codex"),Source(L"Antigravity"),Source(L"Claude Code"),
-                             Source(L"OpenRouter"),Source(L"DeepSeek"),Source(L"Custom")};
+// Keep larger output buffers limited to short-lived usage queries.
+Child worker{128*1024},dialog;
+std::array<Source,7> sources={Source(L"Codex"),Source(L"Antigravity"),Source(L"Claude Code"),
+                             Source(L"OpenRouter"),Source(L"DeepSeek"),Source(L"Custom"),Source(L"GitHub Copilot")};
+std::array<size_t,7> order={0,1,2,3,4,5,6};
+// Browsing is temporary. Only observed activity changes the saved order.
+bool single=false;
+constexpr size_t noSource=std::tuple_size<decltype(sources)>::value;
+size_t browsing=noSource;
+size_t visibleSource() {
+    if(browsing<sources.size() && sources[browsing].selected) return browsing;
+    for(auto i:order) if(sources[i].selected) return i;
+    return noSource;
+}
+bool shown(size_t i) {
+    return sources[i].selected && (!single || i==visibleSource());
+}
+size_t adjacent(int step) {
+    auto start=std::find(order.begin(),order.end(),visibleSource());
+    if(start==order.end()) return noSource;
+    int n=int(order.size()),pos=int(start-order.begin());
+    for(int k=1;k<n;k++) {
+        auto i=order[(pos+k*step+n)%n];
+        if(sources[i].selected) return i;
+    }
+    return noSource;
+}
+bool promote(size_t index) {
+    auto it=std::find(order.begin(),order.end(),index);
+    if(it==order.begin() || it==order.end()) return false;
+    std::rotate(order.begin(),it,it+1);
+    return true;
+}
+void save();
+bool followActivities(const std::vector<size_t>& ids) {
+    if(ids.empty()) return false;
+    auto before=order;
+    auto shownBefore=visibleSource();
+    for(auto i:ids) promote(i);
+    browsing=noSource;
+    bool switched=single && shownBefore!=visibleSource();
+    if(switched || order!=before) firstRing=scroll=wheelDelta=0;
+    if(order!=before) save();
+    return switched || order!=before;
+}
+bool followActivity(size_t i) {return followActivities({i});}
 int current=-1;
-std::array<ProviderPlan,6> plans{};
+std::array<ProviderPlan,7> plans{};
 FileWatch watches[4];
-bool localRead=false,manual=false;
+bool localRead=false;
+ULONGLONG manualUntil=0;
 time_t lastQuery=0;
 UINT pending=0;
+HMENU activeMenu=nullptr;
+ULONGLONG refreshReady=0;
+void queryFinished() {refreshReady=GetTickCount64()+5000;}
+int waitSeconds(ULONGLONG now) {
+    return now>=refreshReady?0:int((refreshReady-now+999)/1000);
+}
+bool canRefresh() {return current<0 && !pending && !waitSeconds(GetTickCount64());}
+wstring refreshStatus() {
+    if(current>=0 || pending) return L"조회 중…";
+    int seconds=waitSeconds(GetTickCount64());
+    return seconds?to_wstring(seconds)+L"초 후 새로고침 가능":L"새로 고침";
+}
+void syncRefresh();
 bool discard=false,readingAgy=false;
+struct DeferredAgy {
+    std::string raw;
+    time_t received=0;
+    ULONGLONG expires=0;
+    bool fresh() const {return !raw.empty() && GetTickCount64()<expires;}
+    void clear() {
+        KillTimer(win,ExpireAgy);
+        std::string().swap(raw);
+        expires=0;
+        received=0;
+    }
+    void keep(std::string data) {
+        clear();
+        constexpr UINT lifetime=60000; // Shortest selectable polling interval.
+        if(!SetTimer(win,ExpireAgy,lifetime,nullptr)) return;
+        raw=std::move(data);
+        received=time(nullptr);
+        expires=GetTickCount64()+lifetime;
+    }
+} deferredAgy;
+time_t parsingAgyFrom=0;
+bool manualActive() {return GetTickCount64()<manualUntil;}
+bool requested(size_t i,time_t now) {
+    return plans[i].due(now) || manualActive() || (i==1 && deferredAgy.fresh());
+}
 wstring modulePath() {
     wchar_t path[32768];
     GetModuleFileNameW(nullptr,path,32768);
@@ -55,26 +148,60 @@ wstring env(const wchar_t* key) {
     auto n=GetEnvironmentVariableW(key,buf,32768);
     return n && n<32768?buf:L"";
 }
+bool pendingSave=false,configReadable=true;
+void loadConfig();
 void load() {
     auto dir=env(L"LOCALAPPDATA")+L"\\AiMeter";
     CreateDirectoryW(dir.c_str(),nullptr);
     config=dir+L"\\widget.txt";
     auto exe=modulePath();
-    helper=exe.substr(0,exe.find_last_of(L'\\')+1)+L"AiMeter.Forms.exe";
-    auto file=_wfopen(config.c_str(),L"rb");
-    if(!file) {sources[0].selected=sources[1].selected=true;return;}
+    helper=exe.substr(0,exe.find_last_of(L'\\')+1)+L"AiMeterWidget.Forms.exe";
+    loadConfig();
+}
+// nullopt distinguishes a missing file from an existing empty one.
+std::optional<std::string> savedConfig;
+bool readBytes(const wstring& path,std::optional<std::string>& result) {
+    auto file=_wfopen(path.c_str(),L"rb");
+    if(!file) {result.reset();return errno==ENOENT;}
+    auto& bytes=result.emplace();
     char buf[8192];
-    size_t n=fread(buf,1,sizeof(buf),file);
-    fclose(file);
-    auto text=decodeUtf8(std::string(buf,n));
+    while(auto n=fread(buf,1,sizeof(buf),file)) bytes.append(buf,n);
+    bool ok=!ferror(file);
+    return fclose(file)==0 && ok;
+}
+void loadConfig() {
+    configReadable=readBytes(config,savedConfig);
+    if(!configReadable || !savedConfig) {sources[0].selected=sources[1].selected=true;return;}
+    const auto& bytes=*savedConfig;
+    auto text=decodeUtf8(bytes);
+    if((!bytes.empty() && text.empty()) || text.find(L'\0')!=wstring::npos) {
+        // Recover intact lines in memory only. Never replace an undecodable file.
+        configReadable=false;
+        int count=MultiByteToWideChar(CP_UTF8,0,bytes.data(),int(bytes.size()),nullptr,0);
+        text.resize(count);
+        if(count) MultiByteToWideChar(CP_UTF8,0,bytes.data(),int(bytes.size()),text.data(),count);
+    }
     if(!text.empty() && text.front()==0xfeff) text.erase(0,1);
     auto lines=split(text,L'\n');
     for(auto& line:lines) {
         if(!line.empty() && line.back()==L'\r') line.pop_back();
-        if(line==L"mini") mini=true;
+        if(line==L"single") single=true;
+        if(line==L"mini") view=Mini;
+        if(line==L"simple") view=Simple;
         if(line==L"used") used=true;
         if(line.find(L"transparency=")==0) transparency=std::clamp(_wtoi(line.c_str()+13),0,80);
         for(size_t i=0;i<sources.size();i++) {
+            auto key=L"collapsed."+sources[i].name+L"=";
+            if(line.find(key)==0 && line.size()>key.size()) sources[i].collapsed.insert(line.substr(key.size()));
+            auto periodKey=L"period."+sources[i].name+L"=";
+            if(line.find(periodKey)==0) {
+                auto start=periodKey.size();
+                auto sep=line.find(L'\t',start);
+                if(sep==wstring::npos) sep=line.find(L':',start);
+                if(sep!=wstring::npos && sep>start)
+                    sources[i].periods[line.substr(sep+1)]=line.substr(start,sep-start);
+            }
+            if(line==L"recent."+sources[i].name) promote(i);
             if(line==sources[i].name) sources[i].selected=true;
             auto prefix=L"interval."+sources[i].name+L"=";
             if(line.find(prefix)==0) plans[i].interval(_wtoi(line.c_str()+prefix.size()));
@@ -86,29 +213,81 @@ void load() {
     }
     weight=used?1:0;
 }
-void save() {
-    if(testing) return;
+bool writeConfig() {
+    if(!configReadable) return false;
     RECT r;
     GetWindowRect(win,&r);
     auto temp=config+L".tmp";
     auto file=_wfopen(temp.c_str(),L"wb");
-    if(!file) return;
+    if(!file) return false;
     fprintf(file,"%d\r\n%d\r\ntransparency=%d\r\n",unit(r.left),unit(r.top),transparency);
     for(auto& s:sources) if(s.selected) fprintf(file,"%ls\r\n",s.name.c_str());
     for(size_t i=0;i<sources.size();i++)
         fprintf(file,"interval.%ls=%d\r\n",sources[i].name.c_str(),plans[i].minutes);
-    if(mini) fputs("mini\r\n",file);
+    for(auto it=order.rbegin();it!=order.rend();++it)
+        fprintf(file,"recent.%ls\r\n",sources[*it].name.c_str());
+    auto writeOption=[&](const wstring& value) {
+        int n=WideCharToMultiByte(CP_UTF8,0,value.data(),int(value.size()),nullptr,0,nullptr,nullptr);
+        std::string bytes(n,0);
+        WideCharToMultiByte(CP_UTF8,0,value.data(),int(value.size()),bytes.data(),n,nullptr,nullptr);
+        fprintf(file,"%s\r\n",bytes.c_str());
+    };
+    for(auto& s:sources) {
+        for(auto& group:s.collapsed) writeOption(L"collapsed."+s.name+L"="+group);
+        for(auto& entry:s.periods) {
+            auto delimiter=entry.second.find(L':')==wstring::npos?L":":L"\t";
+            writeOption(L"period."+s.name+L"="+entry.second+delimiter+entry.first);
+        }
+    }
+    if(single) fputs("single\r\n",file);
+    if(view==Mini) fputs("mini\r\n",file);
+    if(view==Simple) fputs("simple\r\n",file);
     if(used) fputs("used\r\n",file);
     bool ok=!ferror(file);
-    if(fclose(file)==0 && ok) MoveFileExW(temp.c_str(),config.c_str(),MOVEFILE_REPLACE_EXISTING);
+    std::optional<std::string> replacement,currentBytes;
+    if(fclose(file)==0 && ok && readBytes(temp,replacement) && replacement && readBytes(config,currentBytes)) {
+        if(currentBytes!=savedConfig) configReadable=false;
+        else if(MoveFileExW(temp.c_str(),config.c_str(),savedConfig?MOVEFILE_REPLACE_EXISTING:0)) {
+            savedConfig=std::move(replacement);
+            return true;
+        }
+    }
+    DeleteFileW(temp.c_str());
+    return false;
+}
+void warnConfig(const wchar_t* message) {
+    tray.uFlags=NIF_INFO;
+    wcscpy(tray.szInfoTitle,L"AI Meter Widget");
+    wcscpy(tray.szInfo,message);
+    tray.dwInfoFlags=NIIF_WARNING;
+    Shell_NotifyIconW(NIM_MODIFY,&tray);
+    tray.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
+}
+void save() {
+    KillTimer(win,SaveConfig);
+    if(testing || !configReadable) return;
+    static bool warned=false;
+    pendingSave=!writeConfig();
+    if(pendingSave && !warned) {
+        warnConfig(configReadable?L"설정을 저장하지 못했습니다. widget.txt 파일과 폴더 권한을 확인하세요.":
+                   L"외부에서 widget.txt가 변경되어 저장을 중지했습니다. 파일을 확인한 뒤 다시 실행하세요.");
+    }
+    warned=pendingSave;
+}
+void deferSave() {
+    if(testing || !configReadable) return;
+    pendingSave=true;
+    if(!SetTimer(win,SaveConfig,300,nullptr)) save();
+}
+void flushSave() {
+    if(pendingSave) save();
 }
 void makeFonts() {
-    const int sizes[]={11,12,12,14,16,12};
-    for(int i=0;i<6;i++) {
+    for(size_t i=0;i<std::size(fontSizes);i++) {
         if(fonts[i]) DeleteObject(fonts[i]);
-        fonts[i]=CreateFontW(-px(sizes[i]),0,0,0,i==2||i==3?600:400,FALSE,FALSE,FALSE,
+        fonts[i]=CreateFontW(-px(fontSizes[i]),0,0,0,i==2||i==3||i==7||i==8?600:400,FALSE,FALSE,FALSE,
             DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,
-            DEFAULT_PITCH,i>=4?L"Segoe UI Symbol":L"Segoe UI");
+            DEFAULT_PITCH,(i==4 || i==5 || i==9 || i==10)?L"Segoe UI Symbol":L"Segoe UI");
     }
 }
 struct Line {
@@ -116,8 +295,9 @@ struct Line {
     int y;
     wstring countdown;
     bool idle;
+    int x=25;
 };
-struct Hit {RECT bounds;wstring hint;int provider=-1;};
+struct Hit {RECT bounds;wstring hint;int provider=-1;wstring group={},nextPeriod={};};
 vector<Line> lines;
 vector<Hit> hits;
 struct Buffer {
@@ -156,16 +336,24 @@ void label(const wchar_t* s,int x,int y,int w,int h,int font=1,COLORREF color=wh
     DrawTextW(buffer.dc,s,-1,&r,DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS|align);
 }
 int cardSize(const Source& source) {
-    int h=(mini?31:39)+(source.error.empty()?0:16);
+    int h=(view==Mini?31:39)+(source.error.empty()?0:16);
     wstring group;
-    for(auto& r:source.rows) {
+    for(size_t j=0;j<source.rows.size();j++) {
+        const auto& r=source.rows[j];
+        if(view==Mini && source.paired(j)) ++j;
         if(group!=r.group && !r.group.empty()) h+=22;
         group=r.group;
-        h+=mini?19:23;
+        if(!source.folded(group)) h+=view==Mini?19:23;
     }
     return h;
 }
 void invalidate() {InvalidateRect(win,nullptr,FALSE);}
+int contentHeight() {
+    if(view==Simple) return 2*ringRadius+14;
+    int total=0;
+    for(auto i:order) if(shown(i)) total+=7+cardSize(sources[i]);
+    return total?total:35;
+}
 void layout(bool first=false) {
     lines.clear();hits.clear();
     RECT old;
@@ -176,10 +364,8 @@ void layout(bool first=false) {
     info.cbSize=sizeof(info);
     GetMonitorInfoW(MonitorFromPoint({x,y},MONITOR_DEFAULTTONEAREST),&info);
     RECT area=info.rcWork;
-    width=mini?260:316;
-    int total=0;
-    for(auto& s:sources) if(s.selected) total+=7+cardSize(s);
-    if(!total) total=35;
+    width=view==Full?316:view==Mini?260:240;
+    int total=contentHeight();
     viewHeight=min(total,unit((area.bottom-area.top)*72/100));
     maxScroll=total-viewHeight;
     scroll=std::clamp(scroll,0,maxScroll);
@@ -195,104 +381,431 @@ void layout(bool first=false) {
     invalidate();
 }
 
-// Animation reuses the backing bitmap, font handles and stack buffers.
-void paintValue(const Line& l) {
-    const Row& r=*l.row;
-    double n=r.left*(1-weight)+(100-r.left)*weight;
-    auto color=r.left<=10?RGB(255,153,153):r.left<=30?RGB(255,208,138):gray;
-    int end=width-82-(mini?0:82),len=end-73;
-    box(73,l.y,len,16,card);
-    box(73,l.y+6,len,5,RGB(80,80,80),3);
-    box(73,l.y+6,int(std::round(len*n/100)),5,color,3);
-    wchar_t value[24];
+void updateContent() {
+    // accept() replaces row storage even if the visible geometry is unchanged.
+    lines.clear();hits.clear();
+    if(contentHeight()!=viewHeight+maxScroll) layout();
+    else invalidate();
+}
+
+void percent(wchar_t (&value)[24],double n) {
     int parts=int(std::round(n*100));
     if(n>0 && n<.01) wcscpy(value,L"<0.01%");
     else if(parts%100==0) swprintf(value,24,L"%d%%",parts/100);
     else if(parts%10==0) swprintf(value,24,L"%d.%d%%",parts/100,parts/10%10);
     else swprintf(value,24,L"%d.%02d%%",parts/100,parts%100);
+}
+// Animation reuses the backing bitmap, font handles and stack buffers.
+void paintValue(const Line& l) {
+    const Row& r=*l.row;
+    double n=r.left*(1-weight)+(100-r.left)*weight;
+    auto color=r.left<=10?RGB(255,153,153):r.left<=30?RGB(255,208,138):gray;
+    if(view!=Mini) {
+        int len=width-237;
+        box(73,l.y,len,16,card);
+        box(73,l.y+6,len,5,RGB(80,80,80),3);
+        box(73,l.y+6,int(std::round(len*n/100)),5,color,3);
+    }
+    wchar_t value[24];
+    percent(value,n);
+    if(view==Mini) {
+        box(l.x+37,l.y,56,16,card);
+        label(value,l.x+37,l.y,56,16,8,r.left<=30?color:bright);
+        return;
+    }
     box(width-81,l.y,56,16,card);
     label(value,width-81,l.y,56,16,2,r.left<=30?color:bright,DT_RIGHT);
 }
-void paintAll() {
+constexpr int track=86;
+int trackLeft() {return width-134;}
+bool aiArrows() {return single && adjacent(1)!=noSource;}
+time_t displayedQuery() {
+    if(!single) return lastQuery;
+    auto i=visibleSource();
+    return i==noSource?0:sources[i].queried;
+}
+bool trackBusy() {
+    return current>=0 && (!single || size_t(current)==visibleSource());
+}
+int upcoming(time_t now) {
+    int best=-1;
+    for(size_t i=0;i<sources.size();i++) {
+        if(!shown(i) || !plans[i].scheduled(now)) continue;
+        if(best<0 || plans[i].next<plans[best].next) best=int(i);
+    }
+    return best;
+}
+const wchar_t* queryState(size_t i,time_t now) {
+    if(current==int(i)) return L"조회 중";
+    if(((pending&(1u<<i)) && requested(i,now)) || (current>=0 && plans[i].due(now))) return L"조회 대기 중";
+    return nullptr;
+}
+wstring refreshHint(time_t now) {
+    auto stamp=displayedQuery();
+    wstring result=stamp?L"마지막 갱신 "+localTime(stamp,true):L"갱신 기록 없음";
+    int next=upcoming(now);
+    for(size_t i=0;i<sources.size();i++) if(shown(i)) {
+        auto& plan=plans[i];
+        result+=L"\n"+sources[i].name+L"  ·  "+to_wstring(plan.minutes)+L"분마다 갱신";
+        if(auto state=queryState(i,now)) result+=wstring(L" (")+state+L")";
+        else if(plan.idle(now)) result+=L" (대기)";
+        else if(next>=0 && plan.next==plans[next].next) result+=L" (다음 "+localTime(plan.next)+L")";
+        else if(!plan.scheduled(now)) result+=L" (대기 예정)";
+    }
+    return result;
+}
+void paintTrack(time_t now) {
+    int next=upcoming(now),left=trackLeft(),y=height-15;
+    box(left,y,track,3,RGB(78,78,78));
+    if(next>=0 && !trackBusy()) box(left,y,plans[next].remaining(now,track),3,gray);
+}
+// The middle and background stay fixed. Only the antialiased stroke changes.
+constexpr COLORREF ringPalette[]={RGB(73,73,73),gray,RGB(255,208,138),RGB(255,153,153)};
+void drawRing(int cx,int cy,double fill,int tone) {
+    struct StrokePixel {int offset;double angle;DWORD colors[std::size(ringPalette)];};
+    static vector<StrokePixel> stroke;
+    static vector<DWORD> pixels;
+    static int cachedDpi=0;
+    constexpr double tau=6.283185307179586;
+    int side=px(2*ringRadius);
+    if(cachedDpi!=dpi) {
+        cachedDpi=dpi;
+        stroke.clear();
+        pixels.resize(side*side);
+        double radius=side*.5,inner=radius-px(4);
+        auto dib=[](COLORREF c){return RGB(GetBValue(c),GetGValue(c),GetRValue(c));};
+        auto blend=[](COLORREF a,COLORREF b,double t) {
+            auto mix=[t](int x,int y){return int(x+(y-x)*std::clamp(t,0.,1.)+.5);};
+            return RGB(mix(GetRValue(a),GetRValue(b)),mix(GetGValue(a),GetGValue(b)),mix(GetBValue(a),GetBValue(b)));
+        };
+        for(int y=0;y<side;y++) for(int x=0;x<side;x++) {
+            double dx=x+.5-radius,dy=y+.5-radius,d=sqrt(dx*dx+dy*dy);
+            int pos=y*side+x;
+            if(d<inner-.5 || d>=radius+.5) {
+                pixels[pos]=dib(d<inner?card:bg);
+                continue;
+            }
+            double angle=atan2(dx,-dy);
+            StrokePixel point{pos,angle<0?angle+tau:angle,{}};
+            for(size_t i=0;i<std::size(ringPalette);i++)
+                point.colors[i]=dib(blend(blend(card,ringPalette[i],d-inner+.5),bg,d-radius+.5));
+            stroke.push_back(point);
+        }
+    }
+    double end=fill*tau/100;
+    for(auto& p:stroke) pixels[p.offset]=p.colors[p.angle<end?tone:0];
+    BITMAPINFO info{};
+    info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth=side;
+    info.bmiHeader.biHeight=-side;
+    info.bmiHeader.biPlanes=1;
+    info.bmiHeader.biBitCount=32;
+    SetDIBitsToDevice(buffer.dc,px(cx)-side/2,px(cy)-side/2,side,side,0,0,0,side,pixels.data(),&info,DIB_RGB_COLORS);
+}
+struct Ring {size_t provider,begin,end;};
+vector<Ring> rings() {
+    vector<Ring> result;
+    for(auto i:order) if(shown(i)) {
+        auto& rows=sources[i].rows;
+        if(rows.empty()) result.push_back({i,0,0});
+        for(size_t start=0;start<rows.size();) {
+            size_t end=start+1;
+            if(rows[start].left>=0)
+                while(end<rows.size() && rows[end].left>=0 && rows[end].group==rows[start].group) ++end;
+            result.push_back({i,start,end});
+            start=end;
+        }
+    }
+    return result;
+}
+wstring readingInfo(size_t i) {
+    auto& s=sources[i];
+    if(s.rows.empty()) return s.name;
+    const wchar_t* origins[]={s.rows.front().snapshot?L"세션 기록":L"Codex CLI",
+        L"agy CLI",L"claude.json",L"OpenRouter API",L"DeepSeek API",L"custom.json",L"GitHub API"};
+    auto result=wstring(L"조회 출처  ")+origins[i];
+    if(s.dataTime) result+=L"\n데이터 시각  "+localTime(s.dataTime,true);
+    return result;
+}
+void paintSimple() {
+    auto items=rings();
+    ringLimit=max(0,int(items.size())-2);
+    firstRing=std::clamp(firstRing,0,ringLimit);
+    int cy=header+ringRadius+7;
+    if(items.empty()) label(L"⋯ → 설정에서 AI를 연결하세요",0,cy-12,width,24,1,muted,DT_CENTER);
+    if(!aiArrows() && firstRing) label(L"‹",0,cy-18,20,36,7,white,DT_CENTER);
+    if(!aiArrows() && firstRing<ringLimit) label(L"›",width-20,cy-18,20,36,7,white,DT_CENTER);
+    for(int pos=0;pos<2 && firstRing+pos<int(items.size());pos++) {
+        auto item=items[firstRing+pos];
+        auto& source=sources[item.provider];
+        int cx=width/2+(items.size()==1?0:(2*pos-1)*(ringRadius+7));
+        wstring name=source.name,detail=name,caption=L"",value=L"—";
+        detail+=L"  ·  "+to_wstring(plans[item.provider].minutes)+L"분마다 조회";
+        double usage=0,fill=0;
+        vector<std::wstring_view> periods;
+        std::unordered_set<std::wstring_view> seen;
+        wstring group,nextPeriod;
+        if(item.begin<item.end) {
+            auto& first=source.rows[item.begin];
+            group=first.group;
+            if(!first.group.empty()) {
+                detail+=L" · "+first.group;
+                name=first.group;
+                if(source.name==L"Antigravity") {
+                    if(name==L"Gemini Models") name=L"Gemini";
+                    if(name==L"Claude and GPT models") name=L"Claude+GPT";
+                }
+            }
+            detail+=L"\n"+readingInfo(item.provider);
+            if(first.left<0) {
+                value=first.amount;caption=first.label;
+                detail+=L"\n"+caption+L" "+value;
+            } else {
+                auto preferred=source.periods.find(group);
+                bool matched=false;
+                for(size_t j=item.begin;j<item.end;j++) {
+                    auto& r=source.rows[j];
+                    wchar_t text[24];
+                    double shown=used?100-r.left:r.left;
+                    percent(text,shown);
+                    detail+=L"\n"+r.label+(used?L" 사용률 ":L" 잔여율 ")+text;
+                    if(r.reset) detail+=L"  ·  "+localTime(r.reset,true)+L" 초기화";
+                    if(!r.label.empty()) {
+                        // Keep display order. The common one- and two-period cases need no hash table.
+                        bool unique=item.end-item.begin<=2 ? periods.empty() || periods.front()!=r.label
+                                                         : seen.insert(r.label).second;
+                        if(unique) periods.push_back(r.label);
+                    }
+                    bool chosen=preferred!=source.periods.end() && preferred->second==r.label;
+                    if(chosen || (!matched && (j==item.begin || 100-r.left>usage))) {
+                        matched=chosen;
+                        usage=100-r.left;
+                        fill=shown;
+                        value=text;
+                        caption=r.label;
+                    }
+                }
+            }
+        } else caption=L"조회 중";
+        auto state=queryState(item.provider,time(nullptr));
+        if(state) {
+            detail+=L"\n";detail+=state;
+            if(source.rows.empty()) caption=state;
+        }
+        if(periods.size()>1) {
+            auto pos=std::find(periods.begin(),periods.end(),std::wstring_view(caption));
+            nextPeriod=pos==periods.end() || pos+1==periods.end()?periods.front():*(pos+1);
+        }
+        if(!source.error.empty()) {
+            detail+=L"\n"+source.error;
+            if(nextPeriod.empty()) caption=source.rows.empty()?L"조회 실패":L"이전 값";
+            else caption+=L" · 이전";
+        } else if(!state && plans[item.provider].idle(time(nullptr))) {
+            detail+=L"\n자동 조회 대기";
+            caption+=L" · 대기";
+        }
+        int tone=usage>=90?3:usage>=70?2:1;
+        auto color=ringPalette[tone];
+        drawRing(cx,cy,fill,tone);
+        label(name.c_str(),cx-30,cy-24,60,14,6,white,DT_CENTER);
+        label(value.c_str(),cx-34,cy-11,68,21,value.size()>7?6:3,usage>=70?color:bright,DT_CENTER);
+        if(!nextPeriod.empty()) {
+            hits.push_back({{cx-30,cy+9,cx+30,cy+29},detail+L"\n클릭하면 "+nextPeriod+L" 기준으로 전환",
+                            int(item.provider),group,nextPeriod});
+            if(source.error.empty() && !plans[item.provider].idle(time(nullptr))) caption+=L" ⇄";
+        } else if(periods.size()==1) {
+            hits.push_back({{cx-30,cy+9,cx+30,cy+29},detail+L"\n제공되는 한도는 한 종류입니다."});
+        }
+        label(caption.c_str(),cx-30,cy+10,60,14,6,nextPeriod.empty()?muted:white,DT_CENTER);
+        hits.push_back({{cx-ringRadius,cy-ringRadius,cx+ringRadius,cy+ringRadius},detail+L"\n클릭하여 자동 조회 간격 변경",int(item.provider)});
+    }
+}
+void shiftRings(int steps) {
+    int next=std::clamp(firstRing+steps,0,ringLimit);
+    if(firstRing!=next) {firstRing=next;hits.clear();invalidate();}
+}
+int arrow(int x) {
+    if(aiArrows()) return x<22?-1:x>=width-22?1:0;
+    if(view!=Simple) return 0;
+    if(x<22 && firstRing>0) return -1;
+    if(x>=width-22 && firstRing<ringLimit) return 1;
+    return 0;
+}
+int sliderLength() {return view==Full?106:view==Mini?80:64;}
+bool onSlider(int x,int y) {
+    return x>=13 && x<sliderLength()+29 && y>=height-33 && y<height-9;
+}
+wstring opacityHint() {return L"위젯 투명도 "+to_wstring(transparency)+L"%";}
+void paintRefresh() {
+    int cy=height-21;
+    if(current<0) {
+        label(L"↻",width-42,cy-13,30,26,4,canRefresh()?white:RGB(105,105,105),DT_CENTER);
+        return;
+    }
+    int step=int(GetTickCount64()/100%8);
+    for(int i=0;i<8;i++) {
+        double angle=(step+i)*0.7853981633974483;
+        int x=width-27+int(std::round(6*cos(angle)));
+        int y=cy+int(std::round(6*sin(angle)));
+        int shade=65+i*24;
+        box(x-1,y-1,3,3,RGB(shade,shade,shade),1);
+    }
+}
+// Reuse the worker's pipe timer and redraw only the spinner while polling.
+void spinRefresh() {
+    if(current<0 || schedule.paused() || !buffer.dc || GetUpdateRect(win,nullptr,FALSE)) return;
+    int left=width-38,top=height-32;
+    box(left,top,22,22,bg);
+    paintRefresh();
+    HDC dc=GetDC(win);
+    BitBlt(dc,px(left),px(top),px(22),px(22),buffer.dc,px(left),px(top),SRCCOPY);
+    ReleaseDC(win,dc);
+}
+constexpr int scopeOffset=78,viewOffset=54,menuOffset=30;
+constexpr int metricStart=106;
+void paintHeader() {
+    constexpr int top=0,button=24;
+    label(L"AI Meter Widget",12,top,94,button,6,muted);
+    label(used?L"사용률":L"잔여율",metricStart+4,top+2,34,button-2,11,white);
+    label(L"⇄",metricStart+36,top,16,button,9);
+    int x=width-scopeOffset+7,y=top+7;
+    if(single) {
+        box(x,y,10,10,white,3);
+        box(x+2,y+2,6,6,bg,2);
+    } else {
+        for(int dx:{0,6}) for(int dy:{0,6}) box(x+dx,y+dy,4,4,white,2);
+    }
+    label(view==Simple?L"↗":view==Mini?L"◎":L"↙",width-viewOffset,top,button,button,10,white,DT_CENTER);
+    label(L"⋯",width-menuOffset,top,button,button,9,white,DT_CENTER);
+}
+void paintContents() {
     lines.clear();hits.clear();
     box(0,0,width,height,bg);
-    label(L"AI Meter",15,8,56,26,2,muted);
-    label(used?L"사용률":L"잔여율",76,8,36,26,0,white);
-    label(L"⇄",113,8,16,26,5);
-    label(mini?L"↗":L"↙",width-78,8,32,26,5,white,DT_CENTER);
-    label(L"⋯",width-46,8,32,26,4,white,DT_CENTER);
-    int bottom=height-21,rail=mini?46:75;
+    paintHeader();
+    int bottom=height-21,rail=sliderLength();
     box(21,bottom-1,rail,3,RGB(97,97,97),2);
     box(17+rail*transparency/80,bottom-4,9,9,gray,5);
-    label((to_wstring(transparency)+L"%").c_str(),rail+26,bottom-10,32,20,0,muted,DT_RIGHT);
-    int interval=0;
+    if(sliding) label((to_wstring(transparency)+L"%").c_str(),21,bottom+5,rail,14,6,white,DT_CENTER);
     auto now=time(nullptr);
-    for(size_t i=0;i<sources.size();i++) if(sources[i].selected && !plans[i].idle(now))
-        interval=interval && interval!=plans[i].minutes?-1:plans[i].minutes;
-    wstring cadence=interval<0?L"개별 설정":interval==0?L"대기":to_wstring(interval)+L"분마다";
-    label(cadence.c_str(),width-135,bottom-10,50,20,0,muted,DT_RIGHT);
-    label(localTime(lastQuery).c_str(),width-79,bottom-10,35,20,0,muted,DT_RIGHT);
-    label(L"↻",width-42,bottom-13,30,26,4,white,DT_CENTER);
+    auto query=displayedQuery();
+    auto stamp=query?localTime(query):L"--:--";
+    label(stamp.c_str(),trackLeft(),bottom-12,track,16,1,white,DT_LEFT);
+    paintTrack(now);
+    paintRefresh();
+    if(aiArrows()) {
+        int gutter=view==Simple?22:16;
+        int center=header+(viewHeight+(view==Simple?0:7))/2;
+        label(L"‹",0,center-18,gutter,36,7,white,DT_CENTER);
+        label(L"›",width-gutter,center-18,gutter,36,7,white,DT_CENTER);
+    }
+    if(view==Simple) {paintSimple();return;}
     int saved=SaveDC(buffer.dc);
     IntersectClipRect(buffer.dc,0,px(header),px(width),px(header+viewHeight));
+    const int bottomEdge=header+viewHeight;
+    auto visible=[&](int top,int h){return top<bottomEdge && top+h>header;};
     int y=header-scroll;
-    for(size_t i=0;i<sources.size();i++) {
+    for(size_t i:order) {
         auto& s=sources[i];
-        if(!s.selected) continue;
+        if(!shown(i)) continue;
         int h=cardSize(s);
         y+=7;
-        if(y+h<header || y>header+viewHeight) {y+=h;continue;}
+        if(y>=bottomEdge) break;
+        if(y+h<=header) {y+=h;continue;}
         box(15,y,width-30,h,card,10);
-        int top=y+(mini?6:10);
-        label(s.name.c_str(),25,top,108,19,3);
-        SIZE size{};
-        GetTextExtentPoint32W(buffer.dc,s.name.c_str(),int(s.name.size()),&size);
-        int x=32+unit(size.cx);
+        int top=y+(view==Mini?6:10);
         auto& plan=plans[i];
-        box(x,top,48,19,RGB(65,65,65),6);
-        label(L"⚙",x+2,top,16,19,5,white,DT_CENTER);
-        label((to_wstring(plan.minutes)+L"분").c_str(),x+18,top,27,19,0,white,DT_CENTER);
-        hits.push_back({{x,top,x+48,top+19},s.name+L" 자동 조회 간격",int(i)});
-        wstring status=!s.rows.empty() && s.rows.front().snapshot?L"세션 기록 ":L"";
-        if(s.dataTime && lastQuery-s.dataTime>=180) status+=localTime(s.dataTime);
-        if(plan.idle(now)) status=L"대기";
-        if(current==int(i) || (pending & (1u<<i))) status=L"조회 중…";
-        label(status.c_str(),x+51,top,width-x-76,19,0,muted,DT_RIGHT);
-        {
-            wstring detail=s.dataTime?L"데이터 시각  "+localTime(s.dataTime,true):s.name;
-            if(plan.watching) detail+=(i==3 || i==4)?L"  ·  로컬 활동 파일 감지 중":L"  ·  활동 감지 중";
-            else if(!testing) detail+=L"  ·  활동 감지 불가";
-            if(plan.idle(now)) detail+=L"  ·  30분 미사용으로 대기 중";
-            else if(plan.next && plan.next<plan.lastActivity+1800) detail+=L"  ·  다음 조회 "+localTime(plan.next,true);
-            hits.push_back({{25,top,width-25,top+19},detail});
+        if(visible(top,19)) {
+            label(s.name.c_str(),25,top,108,19,view==Mini?2:3);
+            SIZE size{};
+            GetTextExtentPoint32W(buffer.dc,s.name.c_str(),int(s.name.size()),&size);
+            int x=32+unit(size.cx);
+            box(x,top,48,19,RGB(65,65,65),6);
+            label(L"⚙",x+2,top,16,19,5,white,DT_CENTER);
+            label((to_wstring(plan.minutes)+L"분").c_str(),x+18,top,27,19,6,white,DT_CENTER);
+            hits.push_back({{x,top,x+48,top+19},s.name+L" 자동 조회 간격",int(i)});
+            int right=width-25;
+            wstring status;
+            if(s.dataTime && lastQuery-s.dataTime>=180) status+=localTime(s.dataTime);
+            if(plan.idle(now)) status=L"대기";
+            auto state=queryState(i,now);
+            if(state) {
+                status=wstring(state)+L"…";
+                if(view==Mini && right-x-51<(current==int(i)?45:65)) status=L"…";
+            }
+            label(status.c_str(),x+51,top,right-x-51,19,0,muted,DT_RIGHT);
+            {
+                wstring detail=readingInfo(i);
+                if(plan.watching) detail+=(i==3 || i==4 || i==6)?L"  ·  로컬 활동 파일 감지 중":L"  ·  활동 감지 중";
+                else if(!testing) detail+=L"  ·  활동 감지 불가";
+                if(state) {detail+=L"  ·  ";detail+=state;}
+                else if(plan.idle(now)) detail+=L"  ·  30분 미사용으로 대기 중";
+                else if(plan.scheduled(now)) detail+=L"  ·  다음 조회 "+localTime(plan.next,true);
+                hits.push_back({{25,top,width-25,top+19},detail});
+            }
         }
         top+=19;
         if(!s.error.empty()) {
-            label((s.error+(s.rows.empty()?L"":L" · 이전 값")).c_str(),25,top,width-50,16,0,RGB(255,175,131));
+            if(visible(top,16)) label((s.error+(s.rows.empty()?L"":L" · 이전 값")).c_str(),25,top,width-50,16,0,RGB(255,175,131));
             top+=16;
         }
-        wstring group;
-        for(auto& r:s.rows) {
-            if(group!=r.group && !r.group.empty()) {
-                label(r.group.c_str(),25,top+6,width-50,16,1,RGB(203,203,203));
-                top+=22;
+        std::wstring_view group;
+        bool folded=false;
+        for(size_t j=0;j<s.rows.size() && top<bottomEdge;j++) {
+            const auto& r=s.rows[j];
+            if(group!=r.group) {
+                group=r.group;
+                folded=s.folded(r.group);
+                if(!group.empty()) {
+                    if(visible(top+2,21)) {
+                        label(r.group.c_str(),25,top+6,width-72,16,view==Mini?0:1,RGB(203,203,203));
+                        label(folded?L"⌄":L"⌃",width-46,top+4,21,19,4,white,DT_CENTER);
+                        hits.push_back({{25,top+2,width-25,top+23},r.group+(folded?L" 펼치기":L" 접기"),int(i),r.group});
+                    }
+                    top+=22;
+                }
             }
-            group=r.group;
-            top+=mini?3:7;
-            label(r.label.c_str(),25,top,46,16,1,muted);
-            if(r.left<0) label(r.amount.c_str(),76,top,width-101,16,2,bright,DT_RIGHT);
-            else if(top+16>header && top<header+viewHeight) {
+            if(folded) continue;
+            top+=view==Mini?3:7;
+            if(top>=bottomEdge) break;
+            bool miniValue=view==Mini && r.left>=0;
+            int count=miniValue && s.paired(j)?2:1;
+            if(top+16<=header) {j+=count-1;top+=16;continue;}
+            if(miniValue) {
+                for(int k=0;k<count;k++) {
+                    const auto& item=s.rows[j+k];
+                    int col=count==1?25:31+114*k;
+                    if(k) label(L"·",124,top,12,16,2,muted,DT_CENTER);
+                    label(item.label.c_str(),col,top,36,16,0,muted);
+                    lines.push_back({&item,top,{},plan.idle(now),col});
+                    paintValue(lines.back());
+                }
+                j+=count-1;
+                top+=16;
+                continue;
+            }
+            label(r.label.c_str(),25,top,46,16,view==Mini?0:1,muted);
+            if(r.left<0) label(r.amount.c_str(),76,top,width-101,16,view==Mini?8:2,bright,DT_RIGHT);
+            else {
                 lines.push_back({&r,top,plan.idle(now)?L"—":until(r.reset,now),plan.idle(now)});
                 paintValue(lines.back());
-                if(!mini) label(lines.back().countdown.c_str(),width-164,top,82,16,0,r.reset?white:muted,DT_RIGHT);
+                if(view!=Mini) label(lines.back().countdown.c_str(),width-164,top,82,16,0,r.reset?white:muted,DT_RIGHT);
             }
             top+=16;
         }
         y+=h;
     }
     if(y==header) label(L"⋯ → 설정에서 AI를 연결하세요",16,header+7,width-32,20,1,muted);
-    if(maxScroll) box(width-10,header+scroll*(viewHeight-24)/maxScroll,3,24,muted,2);
+    if(maxScroll) box(width-(aiArrows()?20:10),header+scroll*(viewHeight-24)/maxScroll,3,24,muted,2);
     RestoreDC(buffer.dc,saved);
+}
+
+wstring hint(int x,int y);
+void updateTip(const wstring& next);
+POINT hover{-1,-1};
+void paintAll() {
+    paintContents();
+    if(!sliding && hover.x>=0 && hover.y>=0)
+        updateTip(hover.x<width && hover.y<height?hint(hover.x,hover.y):L"");
 }
 
 void setOpacity(int n) {
@@ -323,16 +836,23 @@ void animate() {
     for(auto& l:lines) {
         paintValue(l);
         int y=px(max(header,l.y)),end=px(min(header+viewHeight,l.y+16));
-        BitBlt(dc,px(73),y,px(width-97),end-y,buffer.dc,px(73),y,SRCCOPY);
+        int x=px(view==Mini?25:73);
+        BitBlt(dc,x,y,px(width-24)-x,end-y,buffer.dc,x,y,SRCCOPY);
     }
     ReleaseDC(win,dc);
     RestoreDC(buffer.dc,saved);
 }
 void armClock() {
     KillTimer(win,Clock);
-    if(schedule.paused() || mini) return;
+    if(schedule.paused()) return;
     time_t now=time(nullptr),wait=LLONG_MAX;
-    for(auto& line:lines) {
+    int next=upcoming(now);
+    if(next>=0 && !trackBusy()) {
+        auto& plan=plans[next];
+        int period=plan.waking?12:60*plan.minutes;
+        wait=plan.next-now-(plan.remaining(now,track)-1)*period/track;
+    }
+    if(view!=Mini) for(auto& line:lines) {
         if(line.idle) continue;
         auto d=line.row->reset-now;
         if(d>0) wait=min(wait,d<60?d:d%(d>=86400?3600:60)+1);
@@ -340,24 +860,80 @@ void armClock() {
     if(wait!=LLONG_MAX) SetTimer(win,Clock,UINT(wait*1000),nullptr);
 }
 void beginPoll(bool force=true);
-void updateWatches() {
-    if(testing) return;
+unsigned missingWatches=0;
+bool watchTimerArmed=false;
+// agy usage can touch its own conversation DB while running or exiting.
+// Compare recovered writes against the same cutoff even after a delayed retry.
+LONGLONG activityNotBefore(int index) {
+    if(index!=2) return 0;
+    if(current==1) return LLONG_MAX;
+    constexpr LONGLONG unixEpochInSeconds=11644473600LL;
+    return (plans[1].lastAttempt+10+unixEpochInSeconds)*10000000LL;
+}
+bool updateWatches() {
+    if(testing) return false;
+    static LONGLONG checked[4]{};
+    auto stamp=fileClock();
+    unsigned wanted=0,missing=0,resumed=0;
+    auto connect=[&](int index,const wstring& path,FileWatch::Kind kind) {
+        auto& watch=watches[index];
+        unsigned bit=1u<<index;
+        wanted|=bit;
+        bool reconnect=(missingWatches&bit)!=0;
+        if(watch.io.hEvent && (watch.location!=path || !watch.sameDirectory())) {
+            watch.stop();
+            reconnect=true;
+        }
+        if(!watch.start(path,kind)) {
+            missing|=bit;
+            if(!checked[index]) checked[index]=stamp;
+            return false;
+        }
+        if(reconnect) {
+            if(index==3) {
+                for(size_t i=2;i<sources.size();i++)
+                    if(watch.baseline[i].change>=checked[index]) resumed|=1u<<i;
+            } else {
+                auto since=max(checked[index],activityNotBefore(index));
+                if(since<=stamp && watch.missedWrite(since)) resumed|=index==0?1u:2u;
+            }
+        }
+        checked[index]=stamp;
+        return true;
+    };
     if(sources[0].selected) {
         auto home=env(L"CODEX_HOME");
         if(home.empty()) home=env(L"USERPROFILE")+L"\\.codex";
-        plans[0].watching=watches[0].start(home+L"\\sessions",FileWatch::Sessions);
-    } else watches[0].stop();
+        plans[0].watching=connect(0,home+L"\\sessions",FileWatch::Sessions);
+    }
     if(sources[1].selected) {
         auto home=env(L"USERPROFILE")+L"\\.gemini\\antigravity-cli";
-        plans[1].watching=watches[1].start(home,FileWatch::History);
-        if(watches[2].start(home+L"\\conversations",FileWatch::Conversations)) plans[1].watching=true;
-    } else {watches[1].stop();watches[2].stop();}
+        plans[1].watching=connect(1,home,FileWatch::History);
+        if(connect(2,home+L"\\conversations",FileWatch::Conversations)) plans[1].watching=true;
+    }
     bool local=false;
     for(size_t i=2;i<sources.size();i++) local|=sources[i].selected;
     if(local) {
-        bool ok=watches[3].start(env(L"LOCALAPPDATA")+L"\\AiMeter",FileWatch::Local);
+        bool ok=connect(3,env(L"LOCALAPPDATA")+L"\\AiMeter",FileWatch::Local);
         for(size_t i=2;i<sources.size();i++) plans[i].watching=ok && sources[i].selected;
-    } else watches[3].stop();
+    }
+    for(int i=0;i<4;i++) if(!(wanted&(1u<<i))) {
+        watches[i].stop();
+        checked[i]=0;
+    }
+    bool changed=missingWatches!=missing;
+    missingWatches=missing;
+    if(wanted && !schedule.paused()) {
+        if(!watchTimerArmed) watchTimerArmed=SetTimer(win,CheckWatches,60000,nullptr)!=0;
+    } else if(watchTimerArmed) {
+        KillTimer(win,CheckWatches);
+        watchTimerArmed=false;
+    }
+    auto now=time(nullptr);
+    for(size_t i=0;i<sources.size();i++) if(sources[i].selected && (resumed&(1u<<i)))
+        plans[i].activity(now);
+    if(changed || resumed) invalidate();
+    return changed || resumed;
 }
 void armPoll() {
     KillTimer(win,Poll);
@@ -369,16 +945,72 @@ void armPoll() {
     if(next<=now) beginPoll(false);
     else SetTimer(win,Poll,UINT((next-now)*1000),nullptr);
 }
-void onActivity(int index) {
-    unsigned mask=watches[index].consume();
-    if(!watches[index].io.hEvent) updateWatches();
+// Clear each bit only when checking the file for a new read. Notifications
+// received during the read must still force the following scheduled check.
+constexpr unsigned fileProviders=(1u<<2)|(1u<<5);
+unsigned dirtyFiles=fileProviders;
+void onActivity() {
     auto now=time(nullptr);
-    // agy usage can touch its own databases on shutdown.
-    if(index==2 && (current==1 || now-plans[1].lastAttempt<10)) return;
-    bool resumed=false;
-    for(size_t i=0;i<sources.size();i++)
-        if((mask&(1u<<i)) && sources[i].selected) resumed|=plans[i].activity(now);
-    if(resumed && !schedule.paused()) {armPoll();invalidate();}
+    ActivityBatch confirmed;
+    unsigned active=0;
+    std::wstring paths[3];
+    bool restart=false,history=false;
+    // Drain ready completions without waiting. Bound work under continuous writes.
+    for(int pass=0;pass<8;pass++) {
+        bool read=false;
+        for(int index=0;index<4;index++) {
+            auto& watch=watches[index];
+            if(!watch.io.hEvent || WaitForSingleObject(watch.io.hEvent,0)!=WAIT_OBJECT_0) continue;
+            read=true;
+            auto batch=watch.consume(activityNotBefore(index));
+            if(batch.mask && watch.io.hEvent && !watch.sameDirectory()) {
+                watch.stop();
+                batch={};
+            }
+            if(!watch.io.hEvent) {
+                missingWatches|=1u<<index;
+                restart=true;
+            }
+            if(index==3) dirtyFiles|=batch.mask&fileProviders;
+            active|=batch.mask;
+            if(batch.unconfirmed) continue;
+            if(index==1 && batch.mask) history=true;
+            for(auto i:batch.ids) if(sources[i].selected) confirmed.add(i);
+            if(!batch.lastPath.empty()) paths[index]=std::move(batch.lastPath);
+        }
+        if(!read) break;
+    }
+    bool restored=restart && updateWatches();
+    auto& ids=confirmed.ids;
+    if(ids.size()>1 && (confirmed.mask&3u)) {
+        // Keep local notifications in arrival order. Merge the two other
+        // providers by metadata only when different watches compete.
+        std::array<LONGLONG,sources.size()> stamp{};
+        if(history) stamp[1]=watches[1].baseline[1].change;
+        for(int index:{0,2}) if(!paths[index].empty()) {
+            auto& value=stamp[index==0?0:1];
+            value=max(value,fileVersion(watches[index].root+paths[index]).change);
+        }
+        LONGLONG local=0;
+        for(auto i:ids) if(i>=2) {
+            auto change=watches[3].baseline[i].change;
+            if(change) stamp[i]=local=max(local,change);
+        }
+        // Equal or unavailable timestamps retain notification order.
+        if(std::all_of(ids.begin(),ids.end(),[&](size_t i){return stamp[i]!=0;}))
+            std::stable_sort(ids.begin(),ids.end(),[&](size_t a,size_t b){return stamp[a]<stamp[b];});
+    }
+    bool changed=followActivities(ids) || restored;
+    for(size_t i=0;i<sources.size();i++) if((active&(1u<<i)) && sources[i].selected) {
+        auto& plan=plans[i];
+        bool wasScheduled=plan.scheduled(now);
+        changed|=plan.activity(now);
+        changed|=wasScheduled!=plan.scheduled(now);
+    }
+    if(changed) {
+        updateContent();
+        if(!schedule.paused()) armPoll();
+    }
 }
 // agy has the largest working set. Let it exit before loading the managed parser.
 bool startAgy() {
@@ -389,20 +1021,29 @@ bool startAgy() {
         if(dir.size()>=2 && dir.front()==L'"' && dir.back()==L'"') dir=dir.substr(1,dir.size()-2);
         if(dir.size()<3 || dir[1]!=L':' || (dir[2]!=L'\\' && dir[2]!=L'/')) continue;
         auto exe=dir+L"\\agy.exe";
-        if(GetFileAttributesW(exe.c_str())!=INVALID_FILE_ATTRIBUTES)
-            return worker.start(exe,L"usage --json",{},cwd.c_str());
+        if(GetFileAttributesW(exe.c_str())!=INVALID_FILE_ATTRIBUTES) {
+            // Limit Go parallelism only for this child. Respect user overrides.
+            bool limit=env(L"GOMAXPROCS").empty();
+            if(limit) SetEnvironmentVariableW(L"GOMAXPROCS",L"2");
+            bool started=worker.start(exe,L"usage --json",{},cwd.c_str());
+            if(limit) SetEnvironmentVariableW(L"GOMAXPROCS",nullptr);
+            return started;
+        }
     }
     return false;
 }
 // File-backed providers need no managed process when the input hasn't changed.
 bool unchangedFile(size_t i) {
-    static FILETIME previous[6]{};
+    static FileVersion previous[sources.size()]{};
     auto path=env(L"LOCALAPPDATA")+L"\\AiMeter\\"+(i==2?L"claude.json":L"custom.json");
-    WIN32_FILE_ATTRIBUTE_DATA info{};
-    if(!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&info)) return false;
-    bool same=CompareFileTime(&previous[i],&info.ftLastWriteTime)==0;
-    previous[i]=info.ftLastWriteTime;
-    return same && !sources[i].rows.empty() && sources[i].error.empty();
+    auto latest=fileVersion(path);
+    if(!latest.change) return false;
+    auto& old=previous[i];
+    bool same=old==latest;
+    old=latest;
+    bool notified=(dirtyFiles&(1u<<i))!=0;
+    dirtyFiles&=~(1u<<i);
+    return !notified && same && !sources[i].rows.empty() && sources[i].error.empty();
 }
 void nextSource() {
     current=-1;
@@ -412,40 +1053,55 @@ void nextSource() {
         pending&=~(1u<<i);
         auto& source=sources[i];
         auto now=time(nullptr);
-        if(!source.selected || (!manual && !plans[i].due(now))) continue;
-        if((i==2 || i==5) && unchangedFile(i) && !manual) {
+        if(!source.selected || !requested(i,now)) continue;
+        bool manual=manualActive();
+        if((fileProviders&(1u<<i)) && unchangedFile(i) && !manual) {
             plans[i].finish(time(nullptr),false);
             continue;
         }
         localRead=i==0 && !manual && plans[i].lastActivity>=plans[i].lastAttempt &&
             now-plans[i].lastActivity<=180 && plans[i].lastDirect && now<plans[i].lastDirect+900 &&
             !source.rows.empty() && source.error.empty();
-        readingAgy=source.name==L"Antigravity" && startAgy();
-        if(!readingAgy && !worker.start(helper,localRead?L"--read snapshot":L"--read \""+source.name+L"\"")) {
-            source.error=L"AiMeter.Forms.exe 실행 실패";
-            plans[i].finish(time(nullptr),true);layout();continue;
+        readingAgy=false;
+        parsingAgyFrom=0;
+        bool started=false;
+        if(i==1 && deferredAgy.fresh()) {
+            parsingAgyFrom=deferredAgy.received;
+            started=worker.start(helper,L"--read --agy-json",std::move(deferredAgy.raw));
+            deferredAgy.clear();
+        } else {
+            readingAgy=i==1 && startAgy();
+            started=readingAgy || worker.start(helper,localRead?L"--read snapshot":L"--read \""+source.name+L"\"");
+        }
+        if(!started) {
+            queryFinished();
+            source.error=L"AiMeterWidget.Forms.exe 실행 실패";
+            plans[i].finish(time(nullptr),true);updateContent();continue;
         }
         current=int(i);
+        syncRefresh();
         discard=false;
         SetTimer(win,ReadPipe,100,nullptr);
         invalidate();
         return;
     }
-    manual=false;
+    manualUntil=0;
+    syncRefresh();
     armPoll();
     invalidate();
 }
 void beginPoll(bool force) {
-    if(testing || schedule.paused() || current>=0) return;
+    if(testing || schedule.paused() || current>=0 || (force && !canRefresh())) return;
     KillTimer(win,Poll);
     updateWatches();
-    manual=force;
+    manualUntil=force?GetTickCount64()+idleSeconds*1000ULL:0;
     for(size_t i=0;i<sources.size();i++)
         if(sources[i].selected && (force || plans[i].due(time(nullptr)))) pending|=1u<<i;
     if(pending) nextSource();else armPoll();
 }
 void pauseOrResume() {
     updateWatches();
+    syncRefresh();
     if(schedule.paused()) {
         KillTimer(win,Poll);KillTimer(win,Clock);KillTimer(win,Motion);
         moving=false;weight=used?1:0;
@@ -456,17 +1112,22 @@ void pauseOrResume() {
     }
 }
 void settingsChanged(const wstring& command) {
+    if(command.find(L"transparency=")==0) {
+        setOpacity(_wtoi(command.c_str()+13));deferSave();return;
+    }
     if(command==L"used" || command==L"remaining") {setUsed(command==L"used");return;}
     if(command.empty() || (command[0]!=L'+' && command[0]!=L'-')) return;
     for(size_t i=0;i<sources.size();i++) {
         auto& s=sources[i];
         if(s.name!=command.substr(1)) continue;
         s.selected=command[0]==L'+';
+        if(!s.selected && browsing==i) browsing=noSource;
         if(s.selected) pending|=1u<<i;
         else {
             pending&=~(1u<<i);
+            if(i==1) deferredAgy.clear();
             if(current==int(i)) discard=true;
-            s.rows.clear();s.error.clear();s.queried=s.dataTime=0;
+            s.rows.clear();s.error.clear();s.queried=s.dataTime=0;s.dataMillis=0;
         }
         lastQuery=0;
         for(auto& item:sources) lastQuery=max(lastQuery,item.queried);
@@ -481,17 +1142,35 @@ void settingsChanged(const wstring& command) {
         break;
     }
 }
-void readChildren() {
+void applySettingsBatch() {
+    // Keep partial lines for the next read and apply only the last slider event.
+    size_t start=0;
+    wstring opacity;
+    for(;;) {
+        auto end=dialog.bytes.find('\n',start);
+        if(end==std::string::npos) break;
+        auto cmd=decodeUtf8(dialog.bytes.substr(start,end-start));
+        if(!cmd.empty() && cmd.back()==L'\r') cmd.pop_back();
+        if(cmd.find(L"transparency=")==0) opacity=std::move(cmd);
+        else settingsChanged(cmd);
+        start=end+1;
+    }
+    dialog.bytes.erase(0,start);
+    if(!opacity.empty()) settingsChanged(opacity);
+}
+void readWorker() {
     if(worker.process) {
         if(worker.collect()) {
+            queryFinished();
             if(readingAgy && !discard) {
                 readingAgy=false;
                 auto raw=std::move(worker.bytes);
                 worker.close();
-                if(schedule.paused()) {
+                if(schedule.paused() && !worker.overflow && !raw.empty()) {
+                    deferredAgy.keep(std::move(raw));
                     pending|=1u<<current;
                     current=-1;
-                    if(!dialog.process) KillTimer(win,ReadPipe);
+                    KillTimer(win,ReadPipe);
                     return;
                 }
                 if(!worker.overflow && !raw.empty() && worker.start(helper,L"--read --agy-json",std::move(raw))) return;
@@ -509,47 +1188,50 @@ void readChildren() {
                         plans[current].lastDirect=0;
                         pending|=1u<<current;
                         nextSource();
-                        if(!dialog.process && !worker.process) KillTimer(win,ReadPipe);
+                        if(!worker.process) KillTimer(win,ReadPipe);
                         return;
                     }
                 }
                 auto now=time(nullptr);
                 bool hadData=!source.rows.empty();
                 bool changed=source.accept(message,now);
-                if((current==3 || current==4) && hadData && changed && source.error.empty())
+                if(current==1 && parsingAgyFrom && source.error.empty()) {
+                    source.dataTime=source.queried=parsingAgyFrom;
+                    source.dataMillis=0;
+                }
+                if((current==3 || current==4 || current==6) && hadData && changed && source.error.empty()) {
                     plans[current].activity(now);
+                    followActivity(current);
+                }
                 plans[current].finish(now,!localRead);
                 lastQuery=max(source.queried,lastQuery);
             }
             worker.close();
-            layout();nextSource();
+            updateContent();nextSource();
         } else if(GetTickCount64()-worker.started>45000) {
             TerminateProcess(worker.process,1);
         }
     }
-    if(dialog.process) {
-        bool done=dialog.collect();
-        for(;;) {
-            auto end=dialog.bytes.find('\n');
-            if(end==std::string::npos) break;
-            auto cmd=decodeUtf8(dialog.bytes.substr(0,end));
-            if(!cmd.empty() && cmd.back()==L'\r') cmd.pop_back();
-            settingsChanged(cmd);
-            dialog.bytes.erase(0,end+1);
-        }
-        if(done) {dialog.close();EnableWindow(win,TRUE);}
-    }
-    if(!dialog.process && !worker.process) KillTimer(win,ReadPipe);
+    if(!worker.process) KillTimer(win,ReadPipe);
+}
+bool settingsQueued=false;
+void readSettings() {
+    KillTimer(win,ReadSettings);
+    settingsQueued=false;
+    if(!dialog.process) return;
+    bool done=dialog.collect();
+    applySettingsBatch();
+    if(done) {flushSave();dialog.close();EnableWindow(win,TRUE);}
 }
 void openSettings() {
     if(dialog.process) return;
     auto args=L"--settings "+to_wstring(GetCurrentProcessId())+L" "+to_wstring(INT_PTR(win))+L" --native";
+    args+=L" transparency="+to_wstring(transparency);
     if(used) args+=L" used";
     for(auto& s:sources) if(s.selected) args+=L" \""+s.name+L"\"";
     if(dialog.start(helper,args)) {
         EnableWindow(win,FALSE);
-        SetTimer(win,ReadPipe,100,nullptr);
-    } else MessageBoxW(win,L"AiMeter.Forms.exe 파일을 확인하세요.",L"AI Meter",MB_ICONWARNING);
+    } else MessageBoxW(win,L"AiMeterWidget.Forms.exe 파일을 확인하세요.",L"AI Meter Widget",MB_ICONWARNING);
 }
 void hide() {
     schedule.hidden=true;pauseOrResume();ShowWindow(win,SW_HIDE);
@@ -561,27 +1243,33 @@ void restore() {
 void popup() {
     auto menu=CreatePopupMenu();
     AppendMenuW(menu,MF_STRING,Settings,L"설정");
-    AppendMenuW(menu,MF_STRING,Refresh,L"새로 고침");
+    AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
     AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
     POINT pt;GetCursorPos(&pt);
     SetForegroundWindow(win);
+    activeMenu=menu;
     int chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,win,nullptr);
+    activeMenu=nullptr;
     DestroyMenu(menu);
     if(chosen) SendMessageW(win,WM_COMMAND,chosen,0);
 }
 wstring hint(int x,int y) {
     if(y<header) {
-        if(x>=width-46) return L"메뉴";
-        if(x>=width-78) return mini?L"기본 보기로 확대":L"미니 보기로 축소";
-        if(x>=69 && x<136) return used?L"잔여율로 전환":L"사용률로 전환";
+        if(x>=width-menuOffset) return L"메뉴";
+        if(x>=width-viewOffset) return view==Simple?L"기본 보기":view==Mini?L"심플 보기":L"미니 보기";
+        if(x>=width-scopeOffset) return single?L"전체 AI 보기":L"AI 한 개씩 보기";
+        if(x>=metricStart && x<metricStart+56) return used?L"잔여율로 전환":L"사용률로 전환";
     } else if(y>=height-footer) {
-        if(x>=width-42) return L"새로 고침";
-        if(x>=width-82) return L"최근 조회 시각";
-        if(x>=width-135) return L"AI별 자동 조회 · 30분 미사용 시 대기";
-        return L"위젯 투명도 (0~80%)";
+        if(x>=width-42) return refreshStatus();
+        if(x>=trackLeft()-1) return refreshHint(time(nullptr));
+        return onSlider(x,y)?opacityHint():L"";
     } else {
-        for(auto& l:lines) if(y>=l.y && y<l.y+16) {
+        if(int step=arrow(x)) {
+            if(aiArrows()) return (step<0?L"이전 AI · ":L"다음 AI · ")+sources[adjacent(step)].name;
+            return step>0?L"다음 항목":L"이전 항목";
+        }
+        for(auto& l:lines) if(y>=l.y && y<l.y+16 && (view!=Mini || (x>=l.x && x<l.x+93))) {
             auto reset=l.row->reset;
             return reset?L"한도 초기화까지 "+until(reset,time(nullptr))+L"  ·  "+localTime(reset,true):L"초기화 정보 없음";
         }
@@ -589,21 +1277,61 @@ wstring hint(int x,int y) {
     }
     return {};
 }
-void mouseMove(int x,int y) {
-    if(sliding) {setOpacity(MulDiv(x-21,80,mini?46:75));return;}
-    auto next=hint(x,y);
+void updateTip(const wstring& next) {
     if(next!=tipText) {
         tipText=next;
         tipInfo.lpszText=tipText.data();
         SendMessageW(tip,TTM_UPDATETIPTEXTW,0,LPARAM(&tipInfo));
+        SendMessageW(tip,TTM_UPDATE,0,0);
     }
-    for(auto& h:hits) if(h.provider>=0 && y>=header && y<height-footer && PtInRect(&h.bounds,{x,y}))
-        SetCursor(LoadCursorW(nullptr,IDC_HAND));
-    if((y<header && ((x>=69 && x<136) || x>=width-78)) ||
-        (y>=height-footer && (x>=width-42 || x<(mini?75:104))))
+}
+void syncRefresh() {
+    KillTimer(win,Cooldown);
+    if(activeMenu) EnableMenuItem(activeMenu,Refresh,MF_BYCOMMAND|(canRefresh()?MF_ENABLED:MF_GRAYED));
+    if(schedule.paused()) return;
+    auto now=GetTickCount64();
+    if(current<0 && now<refreshReady)
+        SetTimer(win,Cooldown,UINT((refreshReady-now-1)%1000+1),nullptr);
+    POINT p;
+    if(tip && GetCursorPos(&p) && WindowFromPoint(p)==win && ScreenToClient(win,&p)
+            && unit(p.x)>=width-42 && unit(p.y)>=height-footer) {
+        updateTip(refreshStatus());
+        SetCursor(LoadCursorW(nullptr,canRefresh()?IDC_HAND:IDC_ARROW));
+    }
+}
+void mouseMove(int x,int y) {
+    if(hover.x<0) {
+        TRACKMOUSEEVENT trackMouse{sizeof(TRACKMOUSEEVENT),TME_LEAVE,win,0};
+        TrackMouseEvent(&trackMouse);
+    }
+    hover={x,y};
+    if(sliding) {
+        setOpacity(MulDiv(x-21,80,sliderLength()));
+        updateTip(opacityHint());
+        return;
+    }
+    auto next=hint(x,y);
+    updateTip(next);
+    for(auto& h:hits) if(y>=header && y<height-footer && PtInRect(&h.bounds,{x,y})) {
+        if(h.provider>=0) SetCursor(LoadCursorW(nullptr,IDC_HAND));
+        break;
+    }
+    if((y>=header && y<height-footer && arrow(x)) || (y<header && ((x>=metricStart && x<metricStart+56) || x>=width-scopeOffset)) ||
+        (y>=height-footer && ((x>=width-42 && canRefresh()) || onSlider(x,y))))
         SetCursor(LoadCursorW(nullptr,IDC_HAND));
 }
-void toggle() {mini=!mini;scroll=0;layout();save();}
+void browse(int step) {
+    auto next=adjacent(step);
+    if(next==noSource) return;
+    browsing=next;
+    firstRing=scroll=wheelDelta=0;
+    updateContent();
+}
+void toggle() {
+    view=view==Full?Mini:view==Mini?Simple:Full;
+    firstRing=scroll=wheelDelta=0;
+    layout();save();
+}
 void intervalMenu(int i) {
     auto menu=CreatePopupMenu();
     auto& plan=plans[i];
@@ -626,18 +1354,45 @@ void intervalMenu(int i) {
     armPoll();invalidate();
 }
 void click(int x,int y,bool twice) {
+    // After a tall card shrinks, its old arrow can land over a footer control.
+    static int navX=0,navY=0;
+    static ULONGLONG navUntil=0;
+    auto now=GetTickCount64();
+    if(y>=height-footer && now<navUntil && abs(x-navX)<=GetSystemMetrics(SM_CXDOUBLECLK)
+       && abs(y-navY)<=GetSystemMetrics(SM_CYDOUBLECLK)) return;
+    navUntil=0;
     if(y<header) {
-        if(x>=width-46) popup();
-        else if(x>=width-78) toggle();
-        else if(x>=69 && x<136) setUsed(!used);
+        if(x>=width-menuOffset) popup();
+        else if(x>=width-viewOffset) toggle();
+        else if(x>=width-scopeOffset) {
+            single=!single;browsing=noSource;
+            firstRing=scroll=wheelDelta=0;
+            layout();save();
+        }
+        else if(x>=metricStart && x<metricStart+56) setUsed(!used);
         else if(twice) toggle();
         else {ReleaseCapture();SendMessageW(win,WM_NCLBUTTONDOWN,HTCAPTION,GetMessagePos());}
     } else if(y>=height-footer) {
         if(x>=width-42) beginPoll();
-        else if(x>=13 && x<(mini?75:104)) {sliding=true;SetCapture(win);mouseMove(x,y);}
+        else if(onSlider(x,y)) {sliding=true;SetCapture(win);mouseMove(x,y);}
     } else {
-        for(auto& h:hits) if(h.provider>=0 && PtInRect(&h.bounds,{x,y})) {
-            intervalMenu(h.provider);
+        if(int step=arrow(x)) {
+            if(aiArrows()) {
+                navX=x;navY=y;navUntil=now+GetDoubleClickTime();
+                browse(step);
+            } else shiftRings(step);
+            return;
+        }
+        for(auto& h:hits) if(PtInRect(&h.bounds,{x,y})) {
+            if(h.provider<0) return;
+            if(!h.nextPeriod.empty()) {
+                sources[h.provider].periods[h.group]=h.nextPeriod;
+                invalidate();save();
+            } else if(!h.group.empty()) {
+                auto& s=sources[h.provider];
+                s.toggleGroup(h.group);
+                layout();save();
+            } else intervalMenu(h.provider);
             return;
         }
     }
@@ -665,15 +1420,48 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             BitBlt((HDC)wp,0,0,buffer.w,buffer.h,buffer.dc,0,0,SRCCOPY);
         }
         return 0;
+    case SettingsReady:
+        // Coalesce slider messages for one frame without polling an idle dialog.
+        if(dialog.process && !settingsQueued) {
+            settingsQueued=SetTimer(win,ReadSettings,16,nullptr)!=0;
+            if(!settingsQueued) readSettings();
+        }
+        return 0;
     case WM_TIMER:
-        if(wp==ReadPipe) readChildren();
+        if(wp==ReadSettings) readSettings();
+        if(wp==SaveConfig) flushSave();
+        if(wp==ExpireAgy && !deferredAgy.fresh()) deferredAgy.clear();
+        if(wp==ReadPipe) {
+            auto before=worker.bytes.size();
+            readWorker();
+            if(worker.process) {
+                // Drain bursts promptly without fast polling during network waits.
+                bool receiving=worker.bytes.size()>before;
+                SetTimer(win,ReadPipe,receiving?10:100,nullptr);
+                if(!receiving) spinRefresh();
+            }
+        }
+        if(wp==Cooldown) {
+            syncRefresh();
+            if(!schedule.paused() && canRefresh()) invalidate();
+        }
         if(wp==Motion && moving) animate();
+        if(wp==CheckWatches && watchTimerArmed && !schedule.paused() && updateWatches()) armPoll();
         if(wp==Poll) {invalidate();armPoll();}
         if(wp==Clock) {
+            KillTimer(win,Clock);
+            if(schedule.paused()) return 0;
             auto now=time(nullptr);
-            bool dirty=false;
-            for(auto& l:lines) if(!l.idle && l.countdown!=until(l.row->reset,now)) {dirty=true;break;}
-            if(dirty) invalidate();else armClock();
+            if(!buffer.dc || GetUpdateRect(win,nullptr,FALSE)) {invalidate();return 0;}
+            if(view!=Mini) for(auto& l:lines) {
+                if(!l.idle && l.countdown!=until(l.row->reset,now)) {invalidate();return 0;}
+            }
+            paintTrack(now);
+            HDC dc=GetDC(win);
+            int x=px(trackLeft()),y=px(height-15);
+            BitBlt(dc,x,y,px(trackLeft()+track)-x,px(height-12)-y,buffer.dc,x,y,SRCCOPY);
+            ReleaseDC(win,dc);
+            armClock();
         }
         return 0;
     case WM_WTSSESSION_CHANGE:
@@ -695,24 +1483,38 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_KEYDOWN:
-        if(wp==VK_F5) beginPoll();
-        if(wp==VK_LEFT || wp==VK_RIGHT) {setOpacity(transparency+(wp==VK_LEFT?-1:1));save();}
+        if(wp==VK_F5 && !(lp&(1L<<30))) beginPoll();
+        if(wp==VK_LEFT || wp==VK_RIGHT) {
+            int step=wp==VK_LEFT?-1:1;
+            if(aiArrows()) browse(step);
+            else if(view==Simple) shiftRings(step);
+            else if(!single) {setOpacity(transparency+step);deferSave();}
+        }
         if(wp=='M') toggle();
         if(wp==VK_SPACE) setUsed(!used);
         if(wp==VK_APPS) popup();
         return 0;
+    case WM_MOUSELEAVE:hover={-1,-1};updateTip(L"");return 0;
     case WM_MOUSEMOVE:mouseMove(unit(GET_X_LPARAM(lp)),unit(GET_Y_LPARAM(lp)));return 0;
     case WM_LBUTTONDOWN:
     case WM_LBUTTONDBLCLK:
         click(unit(GET_X_LPARAM(lp)),unit(GET_Y_LPARAM(lp)),message==WM_LBUTTONDBLCLK);
         return 0;
     case WM_LBUTTONUP:
-        if(sliding) {sliding=false;ReleaseCapture();save();}
+        if(sliding) {
+            sliding=false;ReleaseCapture();save();invalidate();
+            mouseMove(unit(GET_X_LPARAM(lp)),unit(GET_Y_LPARAM(lp)));
+        }
         return 0;
-    case WM_CAPTURECHANGED:sliding=false;return 0;
+    case WM_CAPTURECHANGED:if(sliding) {sliding=false;invalidate();} return 0;
     case WM_RBUTTONUP:popup();return 0;
+    case WM_MOUSEHWHEEL:
     case WM_MOUSEWHEEL:
-        if(maxScroll) {
+        if(view==Simple) {
+            wheelDelta+=(message==WM_MOUSEHWHEEL?1:-1)*GET_WHEEL_DELTA_WPARAM(wp);
+            shiftRings(wheelDelta/WHEEL_DELTA);
+            wheelDelta%=WHEEL_DELTA;
+        } else if(message==WM_MOUSEWHEEL && maxScroll) {
             scroll=std::clamp(scroll-GET_WHEEL_DELTA_WPARAM(wp)*48/WHEEL_DELTA,0,maxScroll);
             invalidate();
         }
@@ -722,7 +1524,11 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case Tray:
         if(lp==WM_LBUTTONUP || lp==WM_RBUTTONUP) restore();
         return 0;
+    case WM_ENDSESSION:
+        if(wp) flushSave();
+        return 0;
     case WM_DESTROY:
+        flushSave();
         WTSUnRegisterSessionNotification(hwnd);
         Shell_NotifyIconW(NIM_DELETE,&tray);
         PostQuitMessage(0);
@@ -732,9 +1538,14 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
 }
 void sample() {
     for(auto& s:sources) s.selected=false;
-    mini=used=false;weight=0;transparency=0;
+    for(auto& s:sources) {s.collapsed.clear();s.periods.clear();}
+    order={0,1,2,3,4,5,6};
+    single=false;browsing=noSource;
+    view=Full;used=false;weight=0;transparency=0;
     lastQuery=time(nullptr);
+    sources[0].queried=lastQuery;sources[1].queried=lastQuery-60;
     sources[0].selected=sources[1].selected=true;
+    plans[0].finish(lastQuery-60,true);plans[1].finish(lastQuery-60,true);
     sources[0].rows={{L"",L"주간",L"",93,lastQuery+546000}};
     sources[1].rows={{L"Gemini Models",L"5시간",L"",100,lastQuery+17000},
                      {L"Gemini Models",L"주간",L"",0.44,lastQuery+21300},
@@ -753,12 +1564,15 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     if(testing) sample();
     for(auto& plan:plans) plan.lastActivity=time(nullptr);
     makeFonts();
-    WNDCLASSW cls{};
+    WNDCLASSEXW cls{};
+    cls.cbSize=sizeof(cls);
+    cls.hIcon=meterIcon(app,GetSystemMetrics(SM_CXICON));
+    cls.hIconSm=meterIcon(app,GetSystemMetrics(SM_CXSMICON));
     cls.hInstance=app;cls.lpfnWndProc=proc;cls.style=CS_DBLCLKS;
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.lpszClassName=L"AiMeterNative";
-    if(!RegisterClassW(&cls)) return GetLastError();
+    if(!RegisterClassExW(&cls)) return GetLastError();
     win=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_LAYERED,cls.lpszClassName,
-        testing?L"AI Meter preview":L"AI Meter",WS_POPUP,0,0,1,1,nullptr,nullptr,app,nullptr);
+        testing?L"AI Meter Widget preview":L"AI Meter Widget",WS_POPUP,0,0,1,1,nullptr,nullptr,app,nullptr);
     if(!win) return GetLastError();
     INITCOMMONCONTROLSEX init{sizeof(init),ICC_WIN95_CLASSES};
     InitCommonControlsEx(&init);
@@ -768,11 +1582,13 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     tipInfo.uFlags=TTF_SUBCLASS|TTF_IDISHWND;tipInfo.uId=UINT_PTR(win);
     tipInfo.lpszText=tipText.data();
     SendMessageW(tip,TTM_ADDTOOLW,0,LPARAM(&tipInfo));
+    SendMessageW(tip,TTM_SETMAXTIPWIDTH,0,px(350));
     tray.cbSize=sizeof(tray);tray.hWnd=win;tray.uID=1;
     tray.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;tray.uCallbackMessage=Tray;
-    tray.hIcon=LoadIconW(nullptr,IDI_INFORMATION);
-    wcscpy(tray.szTip,L"AI Meter");
+    tray.hIcon=cls.hIconSm;
+    wcscpy(tray.szTip,L"AI Meter Widget");
     Shell_NotifyIconW(NIM_ADD,&tray);
+    if(!testing && !configReadable) warnConfig(L"widget.txt 읽기 오류로 설정 저장을 중지했습니다. 원본 파일을 확인하세요.");
     taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
     WTSRegisterSessionNotification(win,NOTIFY_FOR_THIS_SESSION);
     setOpacity(transparency);layout(true);
@@ -782,13 +1598,18 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     MSG msg{};
     bool running=true;
     while(running) {
-        HANDLE events[4];int ids[4];DWORD count=0;
+        HANDLE events[5];DWORD count=0;
         for(int i=0;i<4;i++) if(watches[i].io.hEvent) {
-            ids[count]=i;events[count++]=watches[i].io.hEvent;
+            events[count++]=watches[i].io.hEvent;
         }
+        DWORD dialogIndex=count;
+        if(dialog.process) events[count++]=dialog.process;
         auto result=MsgWaitForMultipleObjectsEx(count,events,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         if(result==WAIT_FAILED) break;
-        if(result<count) onActivity(ids[result]);
+        if(result<count) {
+            if(result==dialogIndex) readSettings();
+            else onActivity();
+        }
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
             if(msg.message==WM_QUIT) {running=false;break;}
             TranslateMessage(&msg);

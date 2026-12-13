@@ -6,9 +6,33 @@ using System.Windows.Controls;
 
 // Run only while the settings window is open. The widget owns the saved state.
 static class Settings {
+    // Notify the native owner after flushing. Only the pipe carries settings data.
+    const uint SettingsReady=0x8002;
+    static IntPtr nativeOwner;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool PostMessageW(IntPtr window,uint message,IntPtr wParam,IntPtr lParam);
+    const string TransparencyKey="transparency=";
+    internal static bool TryTransparency(string arg,out int value) {
+        value=0;
+        return arg.StartsWith(TransparencyKey,StringComparison.Ordinal) &&
+            int.TryParse(arg.Substring(TransparencyKey.Length),out value) && value>=0 && value<=80;
+    }
+    static void ConfigureTransparency(Window dialog,string[] args) {
+        var slider=(Slider)dialog.FindName("Transparency");
+        var value=(TextBlock)dialog.FindName("TransparencyValue");
+        int level;
+        foreach(var arg in args) if(TryTransparency(arg,out level)) {slider.Value=level;break;}
+        value.Text=(int)slider.Value+"%";
+        slider.ValueChanged+=delegate {
+            int percent=(int)Math.Round(slider.Value);
+            value.Text=percent+"%";
+            Emit(TransparencyKey+percent);
+        };
+    }
     static void Emit(string change) {
         Console.WriteLine(change);
         Console.Out.Flush();
+        if(nativeOwner!=IntPtr.Zero) PostMessageW(nativeOwner,SettingsReady,IntPtr.Zero,IntPtr.Zero);
     }
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     const string StartupName="AiMeter";
@@ -20,7 +44,7 @@ static class Settings {
             if(key==null) return false;
             object existing=key.GetValue(StartupName);
             if(existing!=null && !String.Equals(existing as string,StartupCommand,StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("다른 경로의 AiMeter 시작 항목이 이미 있습니다.");
+                throw new InvalidOperationException("다른 경로의 AI Meter Widget 시작 항목이 이미 있습니다.");
             if(enabled==true) key.SetValue(StartupName,StartupCommand);
             if(enabled==false) key.DeleteValue(StartupName,false);
             return key.GetValue(StartupName)!=null;
@@ -43,7 +67,7 @@ static class Settings {
                 startup.IsChecked=!requested;
                 reverting=false;
                 MessageBox.Show(dialog,"자동 실행 설정을 변경하지 못했습니다.\n"+ex.Message,
-                    "AI Meter",MessageBoxButton.OK,MessageBoxImage.Warning);
+                    "AI Meter Widget",MessageBoxButton.OK,MessageBoxImage.Warning);
             }
         };
         startup.Checked+=changed;
@@ -51,8 +75,9 @@ static class Settings {
     }
     public static void Run(string[] args) {
         if(args.Contains("--native")) {
+            nativeOwner=new IntPtr(long.Parse(args[2]));
             string folder=System.IO.Path.GetDirectoryName(typeof(Settings).Assembly.Location);
-            StartupCommand="\""+System.IO.Path.Combine(folder,"AiMeter.exe")+"\"";
+            StartupCommand="\""+System.IO.Path.Combine(folder,"AiMeterWidget.exe")+"\"";
         }
         var states=new HashSet<string>(args.Where(Meter.Sources.Contains));
         bool used=args.Contains("used");
@@ -77,6 +102,7 @@ static class Settings {
                   </ControlTemplate.Triggers>
                 </ControlTemplate>");
             ((Grid)dialog.FindName("Header")).MouseLeftButtonDown+=delegate {dialog.DragMove();};
+            ConfigureTransparency(dialog,args);
             ConfigureStartup(dialog,(CheckBox)dialog.FindName("Startup"));
             var remaining=(RadioButton)dialog.FindName("Remaining");
             var usage=(RadioButton)dialog.FindName("Used");
@@ -90,6 +116,7 @@ static class Settings {
                 {"Claude Code","상태 표시줄 연동 · 사용 한도"},
                 {"OpenRouter","API 키 · 크레딧 잔액"},
                 {"DeepSeek","API 키 · 통화별 잔액"},
+                {"GitHub Copilot","개인 결제 · 이번 달 AI 크레딧 사용량"},
                 {"Custom","custom.json · 직접 연결"}
             };
             var count=(TextBlock)dialog.FindName("Count");

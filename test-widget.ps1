@@ -1,8 +1,10 @@
 ﻿# Windows PowerShell 5.1, STA. Writes only to bin and uses synthetic readings.
+param([string]$OutDir='bin')
 $ErrorActionPreference='Stop'
+$previewDir=(New-Item -ItemType Directory -Force "$PSScriptRoot\$OutDir\build\previews").FullName
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient
 [Windows.Forms.Application]::EnableVisualStyles()
-$assembly=[Reflection.Assembly]::LoadFile("$PSScriptRoot\bin\AiMeter.Forms.exe")
+$assembly=[Reflection.Assembly]::LoadFile("$PSScriptRoot\$OutDir\AiMeterWidget.Forms.exe")
 $type=$assembly.GetType('Widget')
 $w=[Activator]::CreateInstance($type,$true)
 $flags=[Reflection.BindingFlags]'Instance,NonPublic'
@@ -15,10 +17,12 @@ function Pump-Messages($milliseconds) {
 function Save-Window($name) {
  $img=[Drawing.Bitmap]::new($w.Width,$w.Height)
  $w.DrawToBitmap($img,$w.ClientRectangle)
- $img.Save("$PSScriptRoot\bin\$name.png",[Drawing.Imaging.ImageFormat]::Png)
+ $img.Save("$previewDir\$name.png",[Drawing.Imaging.ImageFormat]::Png)
  $img.Dispose()
 }
-$type.GetField('config',$flags).SetValue($w,"$PSScriptRoot\bin\preview-settings.txt")
+$type.GetField('config',$flags).SetValue($w,"$previewDir\preview-settings.txt")
+$type.GetField('configReadOnly',$flags).SetValue($w,$false)
+[void](Invoke-Widget LoadOptions)
 $states=Read-Field states
 try {
  $states.Clear()
@@ -38,6 +42,8 @@ try {
  Invoke-Widget LayoutWidget
  $w.Show()
  Pump-Messages 300
+ $hint=(Read-Field hints).GetToolTip((Read-Field slider))
+ if(!$hint.EndsWith(([string](Read-Field transparency)+'%'))){throw 'Transparency tooltip'}
  Save-Window 'full'
  (Read-Field metric).PerformClick()
  Pump-Messages 650
@@ -62,7 +68,7 @@ try {
  $window=$parent.FindFirst([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$child.Id))
  }
  if(!$window){$child.Refresh();$child | Select-Object Id,HasExited,MainWindowTitle,Responding; throw 'missing settings'}
- if($window.Current.Name -ne "AI Meter 설정"){throw "settings title"}
+ if($window.Current.Name -ne "AI Meter Widget 설정"){throw "settings title"}
  $before=Read-Field used
  $target=if($before){'잔여율'}else{'사용률'}
  $radio=$window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$target))
@@ -76,5 +82,11 @@ try {
  Pump-Messages 1200
  if((Read-Field settings) -or !$w.Enabled){throw 'child not released'}
  if($before -eq (Read-Field used)){throw 'change not applied'}
+ $file=Read-Field config
+ Invoke-Widget Save
+ [IO.File]::AppendAllText($file,"external change")
+ $beforeHash=(Get-FileHash -LiteralPath $file).Hash
+ Invoke-Widget Save
+ if(!(Read-Field configReadOnly) -or (Get-FileHash -LiteralPath $file).Hash -ne $beforeHash){throw 'External changes lost'}
  'Preview OK'
 } finally {$w.Close();$w.Dispose()}

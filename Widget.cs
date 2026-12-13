@@ -21,13 +21,42 @@ sealed class Widget : Form {
     }
     readonly Dictionary<string,State> states=new Dictionary<string,State>();
     readonly System.Threading.SemaphoreSlim cliSlot=new System.Threading.SemaphoreSlim(1,1);
-    readonly string[] nativeIntervals;
+    readonly string[] nativeOptions;
+    bool configReadOnly;
+    byte[] savedConfig;
+    byte[] ReadConfig() {
+        try {return File.ReadAllBytes(config);}
+        catch(FileNotFoundException) {return null;}
+    }
+    string[] LoadOptions() {
+        var defaults=new[]{"Codex","Antigravity"};
+        try {
+            var bytes=savedConfig=ReadConfig();
+            if(bytes==null) return defaults;
+            string text;
+            try {text=new System.Text.UTF8Encoding(false,true).GetString(bytes);}
+            catch(System.Text.DecoderFallbackException) {
+                configReadOnly=true;
+                text=System.Text.Encoding.UTF8.GetString(bytes);
+            }
+            if(text.IndexOf('\0')>=0) configReadOnly=true;
+            return text.TrimStart('\uFEFF').Replace("\r","").Split('\n');
+        } catch(IOException) {configReadOnly=true;}
+        catch(UnauthorizedAccessException) {configReadOnly=true;}
+        return defaults;
+    }
     readonly string config=Path.Combine(Meter.Home,"widget.txt");
+    readonly Timer saveTimer=new Timer {Interval=300};
+    readonly Timer refreshTimer=new Timer();
+    readonly Stopwatch cooldown=new Stopwatch();
+    readonly ToolStripItem refreshMenu;
+    int reads;
     readonly Timer poll=new Timer {Interval=180000};
     readonly Timer clock=new Timer {Interval=30000};
     readonly Timer animation=new Timer {Interval=16};
     readonly Stopwatch elapsed=new Stopwatch();
     readonly NotifyIcon tray=new NotifyIcon();
+    readonly Icon meterIcon=Icon.ExtractAssociatedIcon(typeof(Widget).Assembly.Location);
     readonly ContextMenuStrip menu=new ContextMenuStrip();
     readonly ToolTip hints=new ToolTip();
     readonly Panel viewport=new Panel {AutoScroll=true};
@@ -47,16 +76,8 @@ sealed class Widget : Form {
     Point dragOrigin;
     string lastTip;
 
-    [STAThread]
-    static void Main(string[] args) {
-        if(args.Length==2 && args[0]=="--read") {
-            Worker.Read(args[1]);
-            return;
-        }
-        if(args.Length>=3 && args[0]=="--settings") {
-            Settings.Run(args);
-            return;
-        }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    internal static void RunWidget() {
         bool first;
         using(var guard=new System.Threading.Mutex(true,@"Local\AiMeterWidget",out first)) {
             if(!first) return;
@@ -98,14 +119,15 @@ sealed class Widget : Form {
         Controls.Add(b);
     }
     Widget() {
-        Text="AI Meter";
+        Text="AI Meter Widget";
         FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;
         BackColor=surface;ShowInTaskbar=false;TopMost=true;DoubleBuffered=true;
         AutoScaleMode=AutoScaleMode.None;
         using(var g=CreateGraphics()) dpi=g.DpiX/96f;
         Directory.CreateDirectory(Meter.Home);
-        var lines=File.Exists(config)?File.ReadAllLines(config):new[]{"Codex","Antigravity"};
-        nativeIntervals=lines.Where(line=>line.StartsWith("interval.",StringComparison.Ordinal)).ToArray();
+        var lines=LoadOptions();
+        nativeOptions=lines.Where(line=>line.StartsWith("interval.",StringComparison.Ordinal) ||
+            line.StartsWith("collapsed.",StringComparison.Ordinal) || line.StartsWith("period.",StringComparison.Ordinal) || line.StartsWith("recent.",StringComparison.Ordinal) || line=="single" || line=="simple").ToArray();
         foreach(var k in Meter.Sources.Where(lines.Contains)) states[k]=new State();
         mini=lines.Contains("mini");used=lines.Contains("used");weight=used?1:0;
         var saved=lines.FirstOrDefault(s=>s.StartsWith("transparency="));
@@ -118,11 +140,11 @@ sealed class Widget : Form {
             && Math.Abs(x)<100000 && Math.Abs(y)<100000) Location=new Point(D(x),D(y));
 
         menu.Items.Add("설정",null,delegate {OpenSettings();});
-        menu.Items.Add("새로 고침",null,delegate {UpdateAll();});
+        refreshMenu=menu.Items.Add("새로 고침",null,delegate {ManualRefresh();});
         menu.Items.Add("트레이로 숨기기",null,delegate {Hide();});
         menu.Items.Add("종료",null,delegate {Close();});
         ContextMenuStrip=menu;
-        logo.Text=Text;logo.Font=bold;
+        logo.Text=Text;logo.Font=small;
         interval.Text="3분마다";updated.Font=new Font("Segoe UI",7.5f);
         hints.SetToolTip(interval,"자동 새로 고침 간격");
         hints.SetToolTip(updated,"최근 조회 시각");
@@ -134,7 +156,17 @@ sealed class Widget : Form {
         Link(metric,"","표시 기준",small,delegate {SetMetric(!used);});
         Link(mode,"","보기 전환",arrow,Toggle);
         Link(more,"⋯","메뉴",icon,delegate {menu.Show(more,new Point(0,more.Height));});
-        Link(refresh,"↻","새로 고침",icon,UpdateAll);
+        Link(refresh,"↻","새로 고침",icon,ManualRefresh);
+        saveTimer.Tick+=delegate {Save();};
+        refreshTimer.Tick+=delegate {RefreshStatus();};
+        refresh.Paint+=delegate(object sender,PaintEventArgs e) {
+            if(reads==0) return;
+            var g=e.Graphics;
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var pen=new Pen(white,D(2)))
+                g.DrawArc(pen,(refresh.Width-D(12))/2,(refresh.Height-D(12))/2,D(12),D(12),
+                    (Environment.TickCount/100%8)*45,260);
+        };
         foreach(Control c in new Control[]{this,logo}) {
             c.MouseDown+=delegate(object s,MouseEventArgs e) {
                 if(e.Button!=MouseButtons.Left || PointToClient(MousePosition).Y>D(36)) return;
@@ -155,9 +187,8 @@ sealed class Widget : Form {
         slider.PreviewKeyDown+=(s,e)=>{if(e.KeyCode==Keys.Left || e.KeyCode==Keys.Right) e.IsInputKey=true;};
         slider.KeyDown+=(s,e)=>{
             if(e.KeyCode!=Keys.Left && e.KeyCode!=Keys.Right) return;
-            SetTransparency(transparency+(e.KeyCode==Keys.Left?-1:1));Save();e.Handled=true;
+            SetTransparency(transparency+(e.KeyCode==Keys.Left?-1:1));DeferSave();e.Handled=true;
         };
-        hints.SetToolTip(slider,"위젯 투명도 (0~80%)");
         slider.Paint+=PaintSlider;
         slider.MouseDown+=(s,e)=>{if(e.Button==MouseButtons.Left) AdjustSlider(e.X);};
         slider.MouseMove+=(s,e)=>{if(e.Button==MouseButtons.Left && slider.Capture) AdjustSlider(e.X);};
@@ -169,9 +200,11 @@ sealed class Widget : Form {
             string tip=tips.FirstOrDefault(t=>t.Key.Contains(e.Location)).Value;
             if(tip!=lastTip) hints.SetToolTip(body,lastTip=tip);
         };
-        tray.Text=Text;tray.Icon=SystemIcons.Information;
+        Icon=meterIcon;
+        tray.Text=Text;tray.Icon=meterIcon;
         tray.MouseClick+=delegate {Show();Activate();};
         tray.Visible=true;
+        if(configReadOnly) tray.ShowBalloonTip(5000,Text,"widget.txt 읽기 오류로 설정 저장을 중지했습니다. 원본 파일을 확인하세요.",ToolTipIcon.Warning);
         clock.Tick+=delegate {if(!mini) body.Invalidate();};
         poll.Tick+=delegate {UpdateAll();};
         animation.Tick+=delegate {
@@ -186,15 +219,17 @@ sealed class Widget : Form {
     protected override void OnVisibleChanged(EventArgs e) {
         base.OnVisibleChanged(e);
         if(!ready) return;
-        if(!Visible) {clock.Stop();poll.Stop();return;}
+        if(!Visible) {clock.Stop();poll.Stop();refreshTimer.Stop();return;}
+        RefreshStatus();
         body.Invalidate();
         foreach(var pair in states.ToArray())
             if((DateTime.Now-pair.Value.Queried).TotalMilliseconds>=poll.Interval) Refresh(pair.Key);
         poll.Start();clock.Start();
     }
     protected override void OnFormClosed(FormClosedEventArgs e) {
+        FlushSave();saveTimer.Dispose();
         ready=false;
-        tray.Dispose();animation.Dispose();poll.Dispose();clock.Dispose();hints.Dispose();menu.Dispose();
+        tray.Dispose();meterIcon.Dispose();refreshTimer.Dispose();animation.Dispose();poll.Dispose();clock.Dispose();hints.Dispose();menu.Dispose();
         if(settings!=null) settings.Dispose();
         base.OnFormClosed(e);
     }
@@ -207,17 +242,17 @@ sealed class Widget : Form {
         transparency=Math.Max(0,Math.Min(n,80));
         Opacity=1-transparency/100d;
         slider.AccessibleDescription=transparency+"%";
+        hints.SetToolTip(slider,"위젯 투명도 "+transparency+"%");
         slider.Invalidate();
     }
     void AdjustSlider(int x) {
-        SetTransparency((int)Math.Round(80d*(x-D(5))/(slider.Width-D(40))));
+        SetTransparency((int)Math.Round(80d*(x-D(5))/(slider.Width-D(10))));
     }
     void PaintSlider(object sender,PaintEventArgs e) {
         var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
-        int width=slider.Width-D(40),y=slider.Height/2;
+        int width=slider.Width-D(10),y=slider.Height/2;
         Box(g,new Rectangle(D(5),y-D(1),width,D(3)),Gray(97),D(2));
         Box(g,new Rectangle(width*transparency/80,y-D(4),D(9),D(9)),Gray(208),D(5));
-        TextAt(g,transparency+"%",small,muted,new Rectangle(slider.Width-D(32),0,D(32),slider.Height),true);
     }
     void MetricLabel() {
         metric.Text=(used?"사용률":"잔여율")+" ⇄";
@@ -232,31 +267,61 @@ sealed class Widget : Form {
         Save();
     }
     void Toggle() {mini=!mini;LayoutWidget();Save();}
+    void DeferSave() {saveTimer.Stop();saveTimer.Start();}
+    void FlushSave() {if(saveTimer.Enabled) Save();}
     void Save() {
+        saveTimer.Stop();
+        if(configReadOnly) return;
         var lines=new List<string>{(Left/dpi).ToString(),(Top/dpi).ToString(),"transparency="+transparency};
         lines.AddRange(states.Keys);
-        lines.AddRange(nativeIntervals);
+        lines.AddRange(nativeOptions);
         if(mini) lines.Add("mini");
         if(used) lines.Add("used");
-        try {File.WriteAllLines(config,lines);} catch(IOException) {} catch(UnauthorizedAccessException) {}
+        try {
+            string temp=config+".tmp";
+            var replacement=System.Text.Encoding.UTF8.GetBytes(String.Join(Environment.NewLine,lines)+Environment.NewLine);
+            File.WriteAllBytes(temp,replacement);
+            var current=ReadConfig();
+            if(current==null?savedConfig!=null:savedConfig==null || !current.SequenceEqual(savedConfig)) {
+                configReadOnly=true;
+                File.Delete(temp);
+                tray.ShowBalloonTip(5000,Text,"외부에서 widget.txt가 변경되어 저장을 중지했습니다. 파일을 확인한 뒤 다시 실행하세요.",ToolTipIcon.Warning);
+                return;
+            }
+            if(current!=null) File.Replace(temp,config,null);
+            else File.Move(temp,config);
+            savedConfig=replacement;
+        } catch(Exception e) {
+            if(!(e is IOException || e is UnauthorizedAccessException)) throw;
+            tray.ShowBalloonTip(4000,Text,"설정을 저장하지 못했습니다. "+e.Message,ToolTipIcon.Warning);
+        }
     }
 
     void OpenSettings() {
         if(settings!=null) return;
         string args;
         using(var self=Process.GetCurrentProcess())
-            args="--settings "+self.Id+" "+Handle.ToInt64()+(used?" used":"");
+            args="--settings "+self.Id+" "+Handle.ToInt64()+" transparency="+transparency+(used?" used":"");
         foreach(string key in states.Keys) args+=" \""+key+"\"";
         var child=new Process {StartInfo=new ProcessStartInfo(typeof(Widget).Assembly.Location,args) {
             UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true
         }};
-        // Keep the parent responsive and apply changes as the dialog emits them.
+        // Coalesce slider events queued before the UI thread gets its next turn.
+        int pendingLevel=-1;
         child.OutputDataReceived+=(s,e)=>{
             if(!ready || IsDisposed) return;
+            int level=0;
+            bool isSlider=e.Data!=null && Settings.TryTransparency(e.Data,out level);
+            if(isSlider && System.Threading.Interlocked.Exchange(ref pendingLevel,level)>=0) return;
             try { BeginInvoke(new Action(delegate {
                 if(!ready) return;
+                if(isSlider) {
+                    SetTransparency(System.Threading.Interlocked.Exchange(ref pendingLevel,-1));
+                    DeferSave();
+                    return;
+                }
                 if(e.Data==null) {
-                    Enabled=true;settings=null;child.Dispose();Activate();return;
+                    FlushSave();Enabled=true;settings=null;child.Dispose();Activate();return;
                 }
                 if(e.Data=="used" || e.Data=="remaining") {SetMetric(e.Data=="used");return;}
                 if(e.Data.Length<2) return;
@@ -274,6 +339,29 @@ sealed class Widget : Form {
             MessageBox.Show(this,"설정 창을 열 수 없습니다.",Text);
         }
     }
+    int WaitMilliseconds() {
+        return cooldown.IsRunning?(int)Math.Max(0L,5000L-cooldown.ElapsedMilliseconds):0;
+    }
+    void RefreshStatus() {
+        if(!ready || !Visible) return;
+        int wait=WaitMilliseconds();
+        bool busy=reads>0,available=!busy && wait==0;
+        refreshMenu.Enabled=available;
+        refresh.Cursor=available?Cursors.Hand:Cursors.Default;
+        refresh.ForeColor=available?white:Gray(105);
+        refresh.Text=busy?"":"↻";
+        string hint=busy?"조회 중…":available?"새로 고침":((wait+999)/1000)+"초 후 새로고침 가능";
+        if(hints.GetToolTip(refresh)!=hint) hints.SetToolTip(refresh,hint);
+        refresh.Invalidate();
+        if(available) refreshTimer.Stop();
+        else {
+            refreshTimer.Interval=busy?100:(wait-1)%1000+1;
+            refreshTimer.Start();
+        }
+    }
+    void ManualRefresh() {
+        if(reads==0 && WaitMilliseconds()==0) UpdateAll();
+    }
     void UpdateAll() {
         if(!Visible || states.Values.Any(s=>s.Busy)) return;
         foreach(string key in states.Keys.ToArray()) Refresh(key);
@@ -282,6 +370,8 @@ sealed class Widget : Form {
         State st=states[key];
         if(st.Busy) return;
         st.Busy=true;
+        reads++;
+        RefreshStatus();
         body.Invalidate();
         bool acquired=false;
         try {
@@ -292,7 +382,10 @@ sealed class Widget : Form {
                 if(!Visible || !states.TryGetValue(key,out current) || current!=st) return;
             }
             DateTime time=DateTime.Now;
-            st.Rows=await Task.Run(()=>Meter.Read(key,out time));
+            var rows=await Task.Run(()=>Meter.Read(key,out time));
+            if(key=="Codex" && rows.Any(row=>row.Snapshot) && (time>DateTime.Now || time<=st.Updated))
+                throw new InvalidDataException("더 새로운 세션 기록 없음");
+            st.Rows=rows;
             st.Updated=time;
             st.Queried=DateTime.Now;
             st.Error=null;
@@ -302,6 +395,8 @@ sealed class Widget : Form {
         finally {
             if(acquired) cliSlot.Release();
             st.Busy=false;
+            if(--reads==0) cooldown.Restart();
+            RefreshStatus();
             if(ready && Visible) LayoutWidget();
         }
     }
@@ -335,8 +430,8 @@ sealed class Widget : Form {
         }
         KeepVisible();
         MetricLabel();
-        logo.SetBounds(D(15),D(9),D(54),D(26));
-        metric.SetBounds(D(69),D(9),D(66),D(26));
+        logo.SetBounds(D(15),D(9),D(98),D(26));
+        metric.SetBounds(D(113),D(9),D(66),D(26));
         mode.Text=mini?"↗":"↙";
         mode.AccessibleName=mini?"기본 보기로 확대":"미니 보기로 축소";
         hints.SetToolTip(mode,mode.AccessibleName);

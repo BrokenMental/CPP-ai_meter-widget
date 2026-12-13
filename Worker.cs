@@ -6,6 +6,19 @@ using System.Globalization;
 
 // Only display fields cross the process boundary. Never send credentials or raw CLI output.
 static class Worker {
+    [STAThread]
+    static void Main(string[] args) {
+        if(args.Length==2 && args[0]=="--read") {
+            Worker.Read(args[1]);
+            return;
+        }
+        if(args.Length>=3 && args[0]=="--settings") {
+            Settings.Run(args);
+            return;
+        }
+        Widget.RunWidget();
+    }
+
     static string Field(string s) {
         return (s??"").Replace('\t',' ').Replace('\r',' ').Replace('\n',' ');
     }
@@ -17,7 +30,7 @@ static class Worker {
                 var rows=source=="--agy-json"
                     ? Meter.Decode("Antigravity",new StreamReader(Console.OpenStandardInput(),Encoding.UTF8).ReadToEnd())
                     : Meter.Read(source,out time);
-                output.WriteLine("time\t"+new DateTimeOffset(time).ToUnixTimeSeconds());
+                output.WriteLine("time\t"+new DateTimeOffset(time).ToUnixTimeSeconds()+"\t"+time.Millisecond);
                 foreach(var row in rows.OrderBy(m=>m.Label=="5시간"?0:1).GroupBy(m=>m.Group).SelectMany(g=>g)) {
                     output.WriteLine(String.Join("\t","row",Field(row.Group),Field(row.Label),
                         row.Remaining.HasValue?row.Remaining.Value.ToString("R",CultureInfo.InvariantCulture):"-",

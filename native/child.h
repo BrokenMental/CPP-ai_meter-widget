@@ -17,7 +17,8 @@ struct Child {
     std::string bytes;
     ULONGLONG started=0;
     bool overflow=false;
-    Child()=default;
+    const DWORD pipeCapacity;
+    explicit Child(DWORD capacity=0):pipeCapacity(capacity) {}
     Child(const Child&)=delete;
     ~Child() {close();}
     void close() {
@@ -37,7 +38,7 @@ struct Child {
     bool start(const std::wstring& path,const std::wstring& args,std::string input={},const wchar_t* cwd=nullptr) {
         SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
         HANDLE writer;
-        if(!CreatePipe(&pipe,&writer,&sa,0)) return false;
+        if(!CreatePipe(&pipe,&writer,&sa,pipeCapacity)) return false;
         SetHandleInformation(pipe,HANDLE_FLAG_INHERIT,0);
         HANDLE inputRead=nullptr,inputWrite=nullptr;
         if(!input.empty()) {

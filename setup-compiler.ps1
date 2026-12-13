@@ -1,5 +1,7 @@
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
+$compiler='bin\llvm-mingw-20261202-ucrt-x86_64\bin'
+if ((Test-Path "$compiler\clang++.exe") -and (Test-Path "$compiler\x86_64-w64-mingw32-windres.exe")) {return}
 $archive='llvm-mingw-20261202-ucrt-x86_64.zip'
 $sha='89853ceeae5863c9e69b13576d0da910b586aff5b250a3a4c2951cd71b497158'
 New-Item -ItemType Directory -Force bin | Out-Null

@@ -1,16 +1,19 @@
 param([string]$OutDir='bin')
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
+$previewDir=(New-Item -ItemType Directory -Force (Join-Path $OutDir 'build\previews')).FullName
 Add-Type -AssemblyName System.Drawing,UIAutomationClient
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class MeterWindow {
+ [DllImport("user32.dll", EntryPoint="GetClassLongPtrW")] public static extern IntPtr GetClassLongPtr(IntPtr w,int index);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
  [DllImport("user32.dll")] public static extern uint GetMenuItemID(IntPtr menu,int pos);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w,out System.Drawing.Rectangle rect);
+ [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr w,out uint key,out byte alpha,out uint flags);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
  [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr w);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w,IntPtr dc,uint flags);
@@ -27,25 +30,58 @@ function Save-MeterPreview([string]$Name) {
     $dc=$graphics.GetHdc()
     try {if(![MeterWindow]::PrintWindow($handle,$dc,3)){throw 'PrintWindow failed'}}
     finally {$graphics.ReleaseHdc($dc);$graphics.Dispose()}
-    $image.Save("$PWD\$OutDir\$Name.png",[Drawing.Imaging.ImageFormat]::Png)
+    $image.Save("$previewDir\$Name.png",[Drawing.Imaging.ImageFormat]::Png)
+    if($Name -in 'native-single','native-next','native-prev'){
+        # Only the content should change when browsing providers.
+        $top=[int](24*$rect.Width/240)
+        $title=$image.Clone([Drawing.Rectangle]::new(0,0,$rect.Width,$top),$image.PixelFormat)
+        try {$title.Save("$previewDir\$Name-header.png",[Drawing.Imaging.ImageFormat]::Png)}
+        finally {$title.Dispose()}
+        $region=[Drawing.Rectangle]::new(0,$top,$rect.Width,[int](94*$rect.Width/240))
+        $strip=$image.Clone($region,$image.PixelFormat)
+        try {$strip.Save("$previewDir\$Name-body.png",[Drawing.Imaging.ImageFormat]::Png)}
+        finally {$strip.Dispose()}
+    }
     $bg=$image.GetPixel(10,10)
     $image.Dispose()
     if($bg.R -eq 0){throw 'Empty preview image'}
     return $rect.Width
 }
-if([MeterWindow]::FindWindow('AiMeterNative','AI Meter preview') -ne [IntPtr]::Zero){throw 'Preview already running'}
-$p=Start-Process ".\$OutDir\AiMeter.exe" -ArgumentList '--preview' -PassThru
+if([MeterWindow]::FindWindow('AiMeterNative','AI Meter Widget preview') -ne [IntPtr]::Zero){throw 'Preview already running'}
+$p=Start-Process ".\$OutDir\AiMeterWidget.exe" -ArgumentList '--preview' -WindowStyle Hidden -PassThru
 for($i=0;$i -lt 60;$i++){
     Start-Sleep -Milliseconds 100
-    $handle=[MeterWindow]::FindWindow('AiMeterNative','AI Meter preview')
+    $handle=[MeterWindow]::FindWindow('AiMeterNative','AI Meter Widget preview')
     if($handle -ne [IntPtr]::Zero -or $p.HasExited){break}
 }
 if($handle -eq [IntPtr]::Zero){throw "Preview not found. Exit code $($p.ExitCode)"}
 try {
+    $small=[MeterWindow]::GetClassLongPtr($handle,-34)
+    if(!$small.ToInt64()){throw 'Small icon missing'}
+    $bitmap=[Drawing.Icon]::FromHandle($small).ToBitmap()
+    try {
+        $white=$bitmap.GetPixel([Math]::Floor($bitmap.Width*0.20),[Math]::Floor($bitmap.Height*0.50))
+        $bar=$bitmap.GetPixel([Math]::Floor($bitmap.Width*0.53),[Math]::Floor($bitmap.Height*0.69))
+        $band=$bitmap.GetPixel([Math]::Floor($bitmap.Width*0.82),[Math]::Floor($bitmap.Height*0.06))
+        if($white.R -lt 175 -or $white.B -lt 175){throw 'A missing'}
+        if($bar.B -lt 175 -or $bar.R -ge $bar.B){throw 'I missing'}
+        if($band.B -lt 175 -or $band.R -ge $band.B){throw 'Meter scale missing'}
+        $bitmap.Save("$previewDir\native-tray.png",[Drawing.Imaging.ImageFormat]::Png)
+    } finally {$bitmap.Dispose()}
     $full=Save-MeterPreview 'native-full'
+    $bounds=[Drawing.Rectangle]::Empty
+    [void][MeterWindow]::GetClientRect($handle,[ref]$bounds)
+    $sliderY=($bounds.Height-[int](21*$full/316))*65536
+    $leftPoint=$sliderY+[int](21*$full/316)
+    Send-MeterEvent 0x201 1 $leftPoint
+    Send-MeterEvent 0x200 1 ($sliderY+[int](74*$full/316))
+    Start-Sleep -Milliseconds 160
+    Save-MeterPreview 'native-slider' | Out-Null
+    Send-MeterEvent 0x200 1 $leftPoint
+    Send-MeterEvent 0x202 0 $leftPoint
     # Open the first card's interval menu without moving the user's pointer.
     $x=[int](88*$full/316)
-    $y=[int](62*$full/316)
+    $y=[int](50*$full/316)
     [void][MeterWindow]::PostMessage($handle,0x201,[IntPtr]1,[IntPtr]($y*65536+$x))
     Start-Sleep -Milliseconds 350
     $menuCondition=[System.Windows.Automation.AndCondition]::new(
@@ -65,13 +101,79 @@ try {
     Start-Sleep -Milliseconds 200
     $mini=Save-MeterPreview 'native-mini'
     if($full -le $mini){throw 'Mini mode'}
+    $miniScope=[int](194*$mini/260)+65536*[int](12*$mini/260)
+    Send-MeterEvent 0x201 1 $miniScope
+    Send-MeterEvent 0x201 1 ([int](252*$mini/260)+65536*[int](54*$mini/260))
+    Start-Sleep -Milliseconds 150
+    Save-MeterPreview 'native-mini-single' | Out-Null
+    Send-MeterEvent 0x201 1 $miniScope
+    $metricPoint=[int](119*$mini/260)+65536*[int](12*$mini/260)
+    Send-MeterEvent 0x201 1 $metricPoint
+    Start-Sleep -Milliseconds 550
+    Save-MeterPreview 'native-mini-remaining' | Out-Null
+    if((Get-FileHash "$previewDir\native-mini.png").Hash -eq (Get-FileHash "$previewDir\native-mini-remaining.png").Hash){throw 'Mini metric'}
+    $before=[Drawing.Rectangle]::Empty
+    [void][MeterWindow]::GetClientRect($handle,[ref]$before)
+    $foldPoint=[int](224*$mini/260)+65536*[int](124*$mini/260)
+    Send-MeterEvent 0x201 1 $foldPoint
+    $after=[Drawing.Rectangle]::Empty
+    [void][MeterWindow]::GetClientRect($handle,[ref]$after)
+    if($after.Height -ge $before.Height){throw 'Collapse'}
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-folded' | Out-Null
+    Send-MeterEvent 0x201 1 $foldPoint
+    [void][MeterWindow]::GetClientRect($handle,[ref]$after)
+    if($after.Height -ne $before.Height){throw 'Expand'}
+    Send-MeterEvent 0x100 77
+    Start-Sleep -Milliseconds 250
+    $simple=Save-MeterPreview 'native-simple-remaining'
+    Send-MeterEvent 0x201 1 ([int](119*$simple/240)+65536*[int](12*$simple/240))
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-simple' | Out-Null
+    if((Get-FileHash "$previewDir\native-simple.png").Hash -eq (Get-FileHash "$previewDir\native-simple-remaining.png").Hash){throw 'Simple metric'}
+    $scopePoint=[int](174*$simple/240)+65536*[int](12*$simple/240)
+    Send-MeterEvent 0x201 1 $scopePoint
+    Start-Sleep -Milliseconds 150
+    Save-MeterPreview 'native-single' | Out-Null
+    $infoY=65536*[int](71*$simple/240)
+    Send-MeterEvent 0x201 1 ([int](229*$simple/240)+$infoY)
+    Start-Sleep -Milliseconds 150
+    Save-MeterPreview 'native-next' | Out-Null
+    if((Get-FileHash "$previewDir\native-single-header.png").Hash -ne (Get-FileHash "$previewDir\native-next-header.png").Hash){throw 'Title changed with AI'}
+    if((Get-FileHash "$previewDir\native-single-body.png").Hash -eq (Get-FileHash "$previewDir\native-next-body.png").Hash){throw 'Next AI'}
+    Send-MeterEvent 0x201 1 ([int](11*$simple/240)+$infoY)
+    Start-Sleep -Milliseconds 150
+    Save-MeterPreview 'native-prev' | Out-Null
+    if((Get-FileHash "$previewDir\native-single-body.png").Hash -ne (Get-FileHash "$previewDir\native-prev-body.png").Hash){throw 'Previous AI'}
+    Send-MeterEvent 0x201 1 $scopePoint
+    $periodPoint=[int](167*$simple/240)+65536*[int](88*$simple/240)
+    Send-MeterEvent 0x201 1 $periodPoint
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-five' | Out-Null
+    if((Get-FileHash "$previewDir\native-simple.png").Hash -eq (Get-FileHash "$previewDir\native-five.png").Hash){throw 'Period switch'}
+    Send-MeterEvent 0x201 1 $periodPoint
+    Start-Sleep -Milliseconds 150
+    Send-MeterEvent 0x20A (-120*65536)
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-simple-right' | Out-Null
+    if((Get-FileHash "$previewDir\native-simple.png").Hash -eq (Get-FileHash "$previewDir\native-simple-right.png").Hash){throw 'Horizontal scroll'}
+    Send-MeterEvent 0x20E (-120*65536)
+    Send-MeterEvent 0x100 77
+    Start-Sleep -Milliseconds 150
+    if((Save-MeterPreview 'native-restored') -ne $full){throw 'Return to full'}
+    Send-MeterEvent 0x100 77
+    Send-MeterEvent 0x218 4
+    Send-MeterEvent 0x2B1 7
+    Send-MeterEvent 0x218 18
+    Send-MeterEvent 0x2B1 8
     Send-MeterEvent 0x111 3
     if([MeterWindow]::IsWindowVisible($handle)){throw 'Hide'}
     Send-MeterEvent 0x8001 0 0x202
     if(![MeterWindow]::IsWindowVisible($handle)){throw 'Restore'}
+    Send-MeterEvent 0x100 39
     Send-MeterEvent 0x111 1
     Start-Sleep -Milliseconds 1800
-    $child=Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$p.Id+" AND Name='AiMeter.Forms.exe'")
+    $child=Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$p.Id+" AND Name='AiMeterWidget.Forms.exe'")
     if(!$child){throw 'Settings not running'}
     $parent=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
     $cond=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$child.ProcessId)
@@ -79,6 +181,19 @@ try {
     $window=$parent.FindFirst($scope,$cond)
     if(!$window){$window=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$cond)}
     if(!$window){throw 'Settings UI'}
+    $byId=[System.Windows.Automation.AutomationElement]::AutomationIdProperty
+    $slider=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'Transparency'))
+    $percent=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'TransparencyValue'))
+    $range=$slider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
+    if($range.Current.Value -ne 1 -or $percent.Current.Name -ne '1%'){throw 'Initial transparency'}
+    $range.SetValue(40)
+    Start-Sleep -Milliseconds 450
+    [uint32]$color=0
+    [byte]$alpha=0
+    [uint32]$flags=0
+    if(![MeterWindow]::GetLayeredWindowAttributes($handle,[ref]$color,[ref]$alpha,[ref]$flags) -or
+        $alpha -ne 153 -or $percent.Current.Name -ne '40%'){throw "Transparency update $alpha"}
+    $range.SetValue(0)
     $item=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Antigravity'))
     $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
