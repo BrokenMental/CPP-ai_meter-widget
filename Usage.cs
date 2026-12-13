@@ -129,6 +129,16 @@ class Meter {
         }
         throw new InvalidDataException("Codex 응답 없음");
     }
+    public static void LowerPriority(Process process) {
+        try {
+            if(process.PriorityClass==ProcessPriorityClass.Normal)
+                process.PriorityClass=ProcessPriorityClass.BelowNormal;
+        } catch(InvalidOperationException) {
+            // A short-lived CLI may have exited already.
+        } catch(System.ComponentModel.Win32Exception) {
+            // Reading usage still works when a priority change is denied.
+        }
+    }
     static string Cli(bool codex) {
         var start=new ProcessStartInfo(Locate(codex?"codex":"agy"),codex?"app-server":"usage --json") {
             UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true,
@@ -136,6 +146,7 @@ class Meter {
             WorkingDirectory=Home
         };
         using (var p=Process.Start(start)) {
+            LowerPriority(p);
             p.BeginErrorReadLine();
             try {
                 var task=Task.Run(delegate {
@@ -155,7 +166,10 @@ class Meter {
                 return task.GetAwaiter().GetResult();
             } finally {
                 try { p.StandardInput.Close(); } catch (IOException) {}
-                if (!p.WaitForExit(1500)) p.Kill();
+                if (!p.WaitForExit(1500)) {
+                    p.Kill();
+                    p.WaitForExit(1500);
+                }
             }
         }
     }

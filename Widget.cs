@@ -16,8 +16,12 @@ class Widget : Window {
         public DateTime Updated, Queried;
         public string Error;
         public bool Busy;
+        public TextBlock Status;
     }
     readonly Dictionary<string,State> states=new Dictionary<string,State>();
+    readonly System.Threading.SemaphoreSlim cliSlot=new System.Threading.SemaphoreSlim(1,1);
+    readonly List<Action> countdowns=new List<Action>();
+    readonly DispatcherTimer clock=new DispatcherTimer {Interval=TimeSpan.FromSeconds(30)};
     readonly StackPanel body=new StackPanel();
     readonly Forms.NotifyIcon tray=new Forms.NotifyIcon();
     readonly string config=Path.Combine(Meter.Home,"widget.txt");
@@ -41,10 +45,22 @@ class Widget : Window {
     static void Main() {
         bool first;
         using(var guard=new System.Threading.Mutex(true,@"Local\AiMeterWidget",out first)) {
-            if(first) new Application().Run(new Widget());
+            if(first) {
+                using(var self=System.Diagnostics.Process.GetCurrentProcess()) Meter.LowerPriority(self);
+                new Application().Run(new Widget());
+            }
         }
     }
-    static Brush Ink(string hex) {return (Brush)new BrushConverter().ConvertFromString(hex);}
+    static readonly Dictionary<string,Brush> palette=new Dictionary<string,Brush>();
+    static Brush Ink(string hex) {
+        Brush brush;
+        if(!palette.TryGetValue(hex,out brush)) {
+            brush=(Brush)new BrushConverter().ConvertFromString(hex);
+            brush.Freeze();
+            palette.Add(hex,brush);
+        }
+        return brush;
+    }
     static TextBlock Text(string value,double size,string color) {
         return new TextBlock {Text=value,FontSize=size,Foreground=Ink(color),VerticalAlignment=VerticalAlignment.Center,
             TextTrimming=TextTrimming.CharacterEllipsis};
@@ -68,6 +84,7 @@ class Widget : Window {
     }
     Widget() {
         Title="AI Meter";
+        ShowActivated=false;
         WindowStyle=WindowStyle.None;
         AllowsTransparency=true;
         Background=Brushes.Transparent;
@@ -124,15 +141,20 @@ class Widget : Window {
         tray.Text=Title;
         tray.MouseClick+=delegate {Show();Activate();};
         tray.Visible=true;
-        Closed+=delegate {if(saveDelay.IsEnabled) Save();poll.Stop();tray.Dispose();};
-        Loaded+=delegate {UpdateAll();poll.Start();};
+        Closed+=delegate {if(saveDelay.IsEnabled) Save();poll.Stop();clock.Stop();tray.Dispose();};
+        IsVisibleChanged+=delegate {
+            if(!IsVisible) {poll.Stop();clock.Stop();return;}
+            Draw();
+            foreach(var pair in states.ToArray()) {
+                if(DateTime.Now-pair.Value.Queried>=poll.Interval) Refresh(pair.Key);
+            }
+            poll.Start();
+            clock.Start();
+        };
         poll.Tick+=delegate {UpdateAll();};
-        var clock=new DispatcherTimer {Interval=TimeSpan.FromSeconds(30)};
-        clock.Tick+=delegate {if(IsVisible) Draw();};
-        clock.Start();
+        clock.Tick+=delegate {foreach(var update in countdowns) update();};
         SizeChanged+=delegate {if(Top>=area.Top && Top<area.Bottom && Left>=area.Left && Left<area.Right)
             Top=Math.Min(Top,area.Bottom-ActualHeight);};
-        Draw();
     }
     void ConfigureMetricButton() {
         var caption=new StackPanel {Orientation=Orientation.Horizontal};
@@ -318,13 +340,23 @@ class Widget : Window {
         SetValue(UsageWeightProperty,target);
         Save();
     }
-    void UpdateAll() {foreach(string key in states.Keys.ToArray()) Refresh(key);}
+    void UpdateAll() {
+        if(!IsVisible || states.Values.Any(s=>s.Busy)) return;
+        foreach(string key in states.Keys.ToArray()) Refresh(key);
+    }
     async void Refresh(string key) {
         State st=states[key];
         if(st.Busy) return;
         st.Busy=true;
-        Draw();
+        if(st.Status!=null) st.Status.Text="조회 중…";
+        bool acquired=false;
         try {
+            if(key=="Codex" || key=="Antigravity") {
+                await cliSlot.WaitAsync();
+                acquired=true;
+                State current;
+                if(!IsVisible || !states.TryGetValue(key,out current) || current!=st) return;
+            }
             DateTime time=DateTime.Now;
             st.Rows=await Task.Run(()=>Meter.Read(key,out time));
             st.Updated=time;
@@ -333,7 +365,11 @@ class Widget : Window {
         } catch(InvalidDataException ex) {st.Error=ex.Message;}
         catch(System.Net.WebException) {st.Error="API 키·네트워크 확인";}
         catch(Exception) {st.Error="조회 실패 · 설치 및 응답 형식 확인";}
-        finally {st.Busy=false;Draw();}
+        finally {
+            if(acquired) cliSlot.Release();
+            st.Busy=false;
+            if(IsVisible) Draw();
+        }
     }
     static string Until(DateTimeOffset? reset) {
         if(!reset.HasValue) return "—";
@@ -356,6 +392,7 @@ class Widget : Window {
         var latest=states.Values.Select(s=>s.Queried).DefaultIfEmpty().Max();
         updated.Text=latest==default(DateTime)?"":latest.ToString(latest.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm");
         percentageRows.Clear();
+        countdowns.Clear();
         body.Children.Clear();
         if(states.Count==0) body.Children.Add(Text("⋯ → 설정에서 AI를 연결하세요",12,muted));
         foreach(string key in Meter.Sources.Where(states.ContainsKey)) {
@@ -367,7 +404,8 @@ class Widget : Window {
             var status=st.Rows.Any(r=>r.Snapshot)?"세션 기록":"";
             if(st.Updated!=default(DateTime) && (latest-st.Updated).TotalMinutes>=poll.Interval.TotalMinutes)
                 status=(status+" "+st.Updated.ToString(st.Updated.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm")).Trim();
-            card.Children.Add(Pair(name,Text(st.Busy?"조회 중…":status,11,muted)));
+            st.Status=Text(st.Busy?"조회 중…":status,11,muted);
+            card.Children.Add(Pair(name,st.Status));
             if(st.Error!=null) card.Children.Add(Text(st.Error+(st.Rows.Count>0?" · 이전 값":""),11,"#FFAF83"));
             foreach(var group in st.Rows.GroupBy(m=>m.Group)) {
                 if(!String.IsNullOrEmpty(group.Key)) {
@@ -402,15 +440,25 @@ class Widget : Window {
                     DockPanel.SetDock(value,Dock.Right);
                     line.Children.Add(label);
                     line.Children.Add(value);
+                    TextBlock reset=null;
                     if(!mini) {
-                        var reset=Text(Until(m.Reset),11,m.Reset.HasValue?white:muted);
+                        reset=Text("",11,m.Reset.HasValue?white:muted);
                         reset.Width=82;
                         reset.TextAlignment=TextAlignment.Right;
                         DockPanel.SetDock(reset,Dock.Right);
                         line.Children.Add(reset);
                     }
                     line.Children.Add(track);
-                    line.ToolTip=m.Reset.HasValue?"한도 초기화까지 "+Until(m.Reset)+"  ·  "+m.Reset.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm"):"초기화 정보 없음";
+                    Action update=delegate {
+                        string remaining=Until(m.Reset);
+                        if(reset!=null && reset.Text!=remaining) reset.Text=remaining;
+                    };
+                    update();
+                    if(!mini && m.Reset.HasValue) countdowns.Add(update);
+                    line.ToolTip="초기화 정보 없음";
+                    if(m.Reset.HasValue) line.ToolTipOpening+=delegate {
+                        line.ToolTip="한도 초기화까지 "+Until(m.Reset)+"  ·  "+m.Reset.Value.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
+                    };
                     card.Children.Add(line);
                 }
             }
