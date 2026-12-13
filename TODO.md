@@ -1,0 +1,6 @@
+# AI Meter
+
+- [x] Codex와 Antigravity 실제 연동 및 Windows 플로팅 위젯 실행 확인. [작업 기록](todo_logs/todo_log_2026-12-13.md)
+- [x] Claude Code 상태 파일, OpenRouter·DeepSeek 잔액, 사용자 지정 JSON 입력 구현 및 예제 테스트
+- [ ] 다음 작업으로 GitHub Copilot과 Cursor에서 개인 계정으로 조회할 수 있는 공식 한도·사용량 인터페이스를 조사하고 검증 가능한 서비스부터 추가한다.
+- [ ] 추가 연결의 실제 계정 검증 및 장시간 실행 시 갱신과 절전 복귀 확인
