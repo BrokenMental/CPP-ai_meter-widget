@@ -2,7 +2,7 @@
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient
 [Windows.Forms.Application]::EnableVisualStyles()
-$assembly=[Reflection.Assembly]::LoadFile("$PSScriptRoot\bin\AiMeter.exe")
+$assembly=[Reflection.Assembly]::LoadFile("$PSScriptRoot\bin\AiMeter.Forms.exe")
 $type=$assembly.GetType('Widget')
 $w=[Activator]::CreateInstance($type,$true)
 $flags=[Reflection.BindingFlags]'Instance,NonPublic'

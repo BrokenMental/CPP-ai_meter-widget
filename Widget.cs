@@ -48,6 +48,10 @@ sealed class Widget : Form {
 
     [STAThread]
     static void Main(string[] args) {
+        if(args.Length==2 && args[0]=="--read") {
+            Worker.Read(args[1]);
+            return;
+        }
         if(args.Length>=3 && args[0]=="--settings") {
             Settings.Run(args);
             return;

@@ -12,7 +12,7 @@ static class Settings {
     }
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
     const string StartupName="AiMeter";
-    static readonly string StartupCommand="\""+System.Reflection.Assembly.GetExecutingAssembly().Location+"\"";
+    static string StartupCommand="\""+System.Reflection.Assembly.GetExecutingAssembly().Location+"\"";
 
     static bool StartupRegistration(string path,bool? enabled) {
         using(var key=enabled.HasValue ? Microsoft.Win32.Registry.CurrentUser.CreateSubKey(path)
@@ -50,6 +50,10 @@ static class Settings {
         startup.Unchecked+=changed;
     }
     public static void Run(string[] args) {
+        if(args.Contains("--native")) {
+            string folder=System.IO.Path.GetDirectoryName(typeof(Settings).Assembly.Location);
+            StartupCommand="\""+System.IO.Path.Combine(folder,"AiMeter.exe")+"\"";
+        }
         var states=new HashSet<string>(args.Where(Meter.Sources.Contains));
         bool used=args.Contains("used");
         using(var parent=System.Diagnostics.Process.GetProcessById(int.Parse(args[1]))) {
