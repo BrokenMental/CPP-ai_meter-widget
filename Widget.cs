@@ -6,13 +6,14 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Forms=System.Windows.Forms;
 
 class Widget : Window {
     class State {
         public List<Meter> Rows=new List<Meter>();
-        public DateTime Updated;
+        public DateTime Updated, Queried;
         public string Error;
         public bool Busy;
     }
@@ -26,6 +27,13 @@ class Widget : Window {
     readonly TextBlock updated=Text("",10,muted);
     readonly TextBlock metric=Text("",11,white);
     readonly Button metricButton=new Button();
+    // A single animation clock keeps the labels and bars in sync across redraws.
+    readonly List<Action<double>> percentageRows=new List<Action<double>>();
+    static readonly DependencyProperty UsageWeightProperty=DependencyProperty.Register(
+        "UsageWeight",typeof(double),typeof(Widget),new PropertyMetadata(0d, (sender,e)=>{
+            foreach(var render in ((Widget)sender).percentageRows) render((double)e.NewValue);
+        }));
+    double UsageWeight {get {return (double)GetValue(UsageWeightProperty);}}
     bool mini,used;
     const string muted="#B3B3B3", white="#E3E3E3", bright="#FFFFFF", surface="#1C1C1C";
 
@@ -77,6 +85,7 @@ class Widget : Window {
         foreach(string key in Meter.Sources.Where(settings.Contains)) states[key]=new State();
         mini=settings.Contains("mini");
         used=settings.Contains("used");
+        SetValue(UsageWeightProperty,used?1d:0d);
         double x,y;
         if(settings.Length>=2 && double.TryParse(settings[0],out x) && double.TryParse(settings[1],out y)
             && x>=SystemParameters.VirtualScreenLeft && x+80<SystemParameters.VirtualScreenLeft+SystemParameters.VirtualScreenWidth
@@ -90,7 +99,6 @@ class Widget : Window {
         Menu("트레이로 숨기기",Hide);
         Menu("종료",Close);
         var links=new StackPanel {Orientation=Orientation.Horizontal};
-        links.Children.Add(ActionLink("↻","새로 고침",UpdateAll));
         mode=ActionLink("","보기 전환",Toggle);
         mode.FontFamily=new FontFamily("Segoe UI Emoji, Segoe UI Symbol");
         mode.FontSize=12;
@@ -100,8 +108,10 @@ class Widget : Window {
         logo.FontWeight=FontWeights.SemiBold;
         var title=new StackPanel {Orientation=Orientation.Horizontal};
         updated.Margin=new Thickness(7,1,0,0);
+        updated.ToolTip="최근 조회 시각";
         title.Children.Add(logo);
         title.Children.Add(updated);
+        title.Children.Add(ActionLink("↻","새로 고침",UpdateAll));
         var head=Pair(title,links);
         head.Background=Brushes.Transparent;
         head.MouseLeftButtonDown+=(s,e)=>{if(e.ClickCount==2)Toggle();else {DragMove();Save();}};
@@ -247,7 +257,22 @@ class Widget : Window {
         try {File.WriteAllLines(config,lines);} catch(IOException) {} catch(UnauthorizedAccessException) {}
     }
     void Toggle() {mini=!mini;Draw();Save();}
-    void SetMetric(bool showUsed) {used=showUsed;Draw();Save();}
+    void SetMetric(bool showUsed) {
+        if(used==showUsed) return;
+        double from=UsageWeight;
+        used=showUsed;
+        UpdateMetricLabel();
+        double target=used?1d:0d;
+        if(SystemParameters.ClientAreaAnimation && percentageRows.Count>0) {
+            var transition=new DoubleAnimation(from,target,TimeSpan.FromMilliseconds(420)) {
+                EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut},
+                FillBehavior=FillBehavior.Stop
+            };
+            BeginAnimation(UsageWeightProperty,transition);
+        } else BeginAnimation(UsageWeightProperty,null);
+        SetValue(UsageWeightProperty,target);
+        Save();
+    }
     void UpdateAll() {foreach(string key in states.Keys.ToArray()) Refresh(key);}
     async void Refresh(string key) {
         State st=states[key];
@@ -258,6 +283,7 @@ class Widget : Window {
             DateTime time=DateTime.Now;
             st.Rows=await Task.Run(()=>Meter.Read(key,out time));
             st.Updated=time;
+            st.Queried=DateTime.Now;
             st.Error=null;
         } catch(InvalidDataException ex) {st.Error=ex.Message;}
         catch(System.Net.WebException) {st.Error="API 키·네트워크 확인";}
@@ -272,16 +298,19 @@ class Widget : Window {
         if(diff.Hours>0) return diff.Hours+"시간 "+diff.Minutes+"분";
         return diff.Minutes<1?"1분 미만":diff.Minutes+"분";
     }
+    void UpdateMetricLabel() {
+        metric.Text=used?"사용률":"잔여율";
+        metricButton.ToolTip=used?"잔여율로 전환":"사용률로 전환";
+        System.Windows.Automation.AutomationProperties.SetName(metricButton,metric.Text+" · "+metricButton.ToolTip);
+    }
     void Draw() {
         Width=mini?260:316;
         mode.Text=mini?"↗️":"↙️";
         mode.ToolTip=mini?"기본 보기로 확대":"미니 보기로 축소";
-        metric.Text=used?"사용률":"잔여율";
-        metricButton.ToolTip=used?"잔여율로 전환":"사용률로 전환";
-        System.Windows.Automation.AutomationProperties.SetName(metricButton,metric.Text+" · "+metricButton.ToolTip);
-        var latest=states.Values.Select(s=>s.Updated).DefaultIfEmpty().Max();
+        UpdateMetricLabel();
+        var latest=states.Values.Select(s=>s.Queried).DefaultIfEmpty().Max();
         updated.Text=latest==default(DateTime)?"":latest.ToString(latest.Date==DateTime.Today?"HH:mm":"MM/dd HH:mm");
-        updated.ToolTip="가장 최근 데이터 시각";
+        percentageRows.Clear();
         body.Children.Clear();
         if(states.Count==0) body.Children.Add(Text("⋯ → 설정에서 AI를 연결하세요",12,muted));
         foreach(string key in Meter.Sources.Where(states.ContainsKey)) {
@@ -308,16 +337,22 @@ class Widget : Window {
                     label.HorizontalAlignment=HorizontalAlignment.Left;
                     if(!m.Remaining.HasValue) {card.Children.Add(Pair(label,Text(m.Amount,13,bright)));continue;}
                     double left=m.Remaining.Value;
-                    double pct=used?100-left:left;
                     var color=left<=10?"#FF9999":left<=30?"#FFD08A":"#D5D5D5";
-                    var value=Text((pct>0 && pct<.01?"<0.01":pct.ToString("0.##"))+"%",12,left<=30?color:bright);
+                    var value=Text("",12,left<=30?color:bright);
                     value.FontWeight=FontWeights.SemiBold;
                     value.Width=57;
                     value.TextAlignment=TextAlignment.Right;
                     var track=new Border {Height=5,CornerRadius=new CornerRadius(3),Background=Ink("#505050"),VerticalAlignment=VerticalAlignment.Center};
-                    var fill=new Border {Background=Ink(color),CornerRadius=new CornerRadius(3),HorizontalAlignment=HorizontalAlignment.Left};
+                    var scale=new ScaleTransform(1,1);
+                    var fill=new Border {Background=Ink(color),CornerRadius=new CornerRadius(3),RenderTransform=scale};
                     track.Child=fill;
-                    track.SizeChanged+=delegate {fill.Width=track.ActualWidth*pct/100;};
+                    Action<double> render=weight=>{
+                        double pct=left*(1-weight)+(100-left)*weight;
+                        scale.ScaleX=pct/100;
+                        value.Text=(pct>0 && pct<.01?"<0.01":pct.ToString("0.##"))+"%";
+                    };
+                    percentageRows.Add(render);
+                    render(UsageWeight);
                     var line=new DockPanel {Margin=new Thickness(0,mini?3:7,0,0)};
                     DockPanel.SetDock(value,Dock.Right);
                     line.Children.Add(label);
