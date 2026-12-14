@@ -67,6 +67,7 @@
                 <Setter TargetName="Segment" Property="Background" Value="{DynamicResource MeterSelected}"/>
                 <Setter Property="Foreground" Value="{DynamicResource MeterContrast}"/>
               </Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Segment" Property="Opacity" Value=".55"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
         </Setter.Value>
@@ -116,6 +117,14 @@
               <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
               <StackPanel Name="PassThroughSection">
                 <CheckBox Name="PassThrough" Content="클릭 투과 모드" Tag="위젯 아래 창을 클릭합니다. 트레이에서도 해제 가능"/>
+                <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
+                <DockPanel Margin="13,8,13,4">
+                  <Button Name="ConnectAi" Content="AI 작업 알림 연결" Cursor="Hand" Padding="10,5"/>
+                  <Button Name="OpenCodexTab" Content="AI 터미널 열기" HorizontalAlignment="Right" Cursor="Hand"
+                          Padding="10,5" ToolTip="프로젝트 폴더를 선택하고 처음 한 번 알림 연결을 검토합니다."/>
+                </DockPanel>
+                <TextBlock Margin="13,0,13,8" TextWrapping="Wrap" FontSize="12"
+                           Text="사용량과 작업 알림은 별도입니다. 아래에서 AI를 켜고 작업 알림 연결을 누르세요. 한 번 연결하면 평소처럼 AI를 실행해도 알림을 받습니다. IDE 창 전환은 감지하지 않습니다."/>
                 <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
               </StackPanel>
               <Grid Margin="13,10,13,12">

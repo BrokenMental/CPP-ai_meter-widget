@@ -7,6 +7,16 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class MeterWindow {
+ [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+ [StructLayout(LayoutKind.Sequential)]
+ struct Payload {public IntPtr Kind; public int Bytes; public IntPtr Text;}
+ [DllImport("user32.dll",EntryPoint="SendMessageW")]
+ static extern IntPtr SendStatus(IntPtr w,int msg,IntPtr sender,ref Payload data);
+ public static bool Relay(IntPtr w,string line) {
+    var data=new Payload {Kind=new IntPtr(0x41494D31),Bytes=line.Length*2,Text=Marshal.StringToHGlobalUni(line)};
+    try {return SendStatus(w,74,IntPtr.Zero,ref data)!=IntPtr.Zero;}
+    finally {Marshal.FreeHGlobal(data.Text);}
+ }
  [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr w,int index);
  [DllImport("user32.dll", EntryPoint="GetClassLongPtrW")] public static extern IntPtr GetClassLongPtr(IntPtr w,int index);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
@@ -21,6 +31,7 @@ public static class MeterWindow {
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w,IntPtr dc,uint flags);
 }
 '@ -ReferencedAssemblies System.Drawing
+[void][MeterWindow]::SetProcessDPIAware()
 function Send-MeterEvent([int]$Message,[int]$Code=0,[int]$Value=0) {
     [void][MeterWindow]::SendMessage($handle,$Message,[IntPtr]$Code,[IntPtr]$Value)
 }
@@ -91,6 +102,10 @@ function Save-MeterPreview([string]$Name) {
         finally {$strip.Dispose()}
     }
     $bg=$image.GetPixel(10,10)
+    if($Name -in 'native-unread','native-read'){
+        $dot=$image.GetPixel([int](6*$rect.Width/316),[int](12*$rect.Width/316))
+        if(($dot.R-$dot.B -gt 50) -ne ($Name -eq 'native-unread')){throw 'Unread indicator mismatch'}
+    }
     $image.Dispose()
     if($Name.EndsWith('-light') -and $bg.R -lt 220){throw 'Expected light theme'}
     if($Name -eq 'native-system'){
@@ -122,6 +137,11 @@ try {
         $bitmap.Save("$previewDir\native-tray.png",[Drawing.Imaging.ImageFormat]::Png)
     } finally {$bitmap.Dispose()}
     $full=Save-MeterPreview 'native-full'
+    if(![MeterWindow]::Relay($handle,"input`tsession`tturn`tProject`t1")){throw 'Codex input event dropped'}
+    Save-MeterPreview 'native-unread' | Out-Null
+    Send-MeterEvent 0x111 100
+    Save-MeterPreview 'native-read' | Out-Null
+    if(![MeterWindow]::Relay($handle,"end`tsession`t`tProject`t2")){throw 'Codex session close dropped'}
     Send-MeterEvent 0x111 5
     Switch-MeterTheme Dark System
     Send-MeterEvent 0x1A
@@ -261,6 +281,8 @@ try {
     if(!([MeterWindow]::GetWindowLongW($handle,-20) -band 0x20)){throw 'Click through off'}
     Switch-MeterTheme Dark Light
     $window=Open-MeterSettings
+    $openTab=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'OpenCodexTab'))
+    if(!$openTab -or !$openTab.Current.IsEnabled){throw 'Missing Codex tab launcher'}
     $pass=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'PassThrough'))
     $toggle=$pass.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     if([int]$toggle.Current.ToggleState -ne 1){throw 'Settings missed initial pass-through state'}
@@ -311,6 +333,16 @@ try {
     $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Start-Sleep -Milliseconds 200
     if($count.Current.Name -notlike '1 / 7*'){throw 'Updated AI count'}
+    $alertId=[System.Windows.Automation.PropertyCondition]::new($byId,'Alert-Antigravity')
+    $alert=$list.FindFirst($scope,$alertId)
+    if($alert -and !$alert.Current.IsOffscreen){throw 'Alert action still visible after OFF'}
+    $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Start-Sleep -Milliseconds 300
+    $alert=$list.FindFirst($scope,$alertId)
+    if(!$alert -or $alert.Current.IsOffscreen -or !$alert.Current.Name){throw 'No alert action after ON'}
+    if($alert.Current.BoundingRectangle.Right -gt $item.Current.BoundingRectangle.Right-45){throw 'Alert action overlaps switch'}
+    $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Start-Sleep -Milliseconds 200
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Start-Sleep -Milliseconds 700
     if(![MeterWindow]::IsWindowEnabled($handle)){throw 'Owner not enabled'}

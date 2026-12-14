@@ -126,7 +126,7 @@ sealed class Widget : Form {
         using(var g=CreateGraphics()) dpi=g.DpiX/96f;
         Directory.CreateDirectory(Meter.Home);
         var lines=LoadOptions();
-        nativeOptions=lines.Where(line=>line.StartsWith("interval.",StringComparison.Ordinal) ||
+        nativeOptions=lines.Where(line=>line.StartsWith("codexAlerts=",StringComparison.Ordinal) || line.StartsWith("interval.",StringComparison.Ordinal) ||
             line.StartsWith("collapsed.",StringComparison.Ordinal) || line.StartsWith("period.",StringComparison.Ordinal) || line.StartsWith("recent.",StringComparison.Ordinal) || line=="single" || line=="simple").ToArray();
         foreach(var k in Meter.Sources.Where(lines.Contains)) states[k]=new State();
         mini=lines.Contains("mini");used=lines.Contains("used");weight=used?1:0;
@@ -160,7 +160,7 @@ sealed class Widget : Form {
         saveTimer.Tick+=delegate {Save();};
         refreshTimer.Tick+=delegate {RefreshStatus();};
         refresh.Paint+=delegate(object sender,PaintEventArgs e) {
-            if(reads==0) return;
+            if(reads==0 || states.Count==0) return;
             var g=e.Graphics;
             g.SmoothingMode=SmoothingMode.AntiAlias;
             using(var pen=new Pen(white,D(2)))
@@ -255,12 +255,14 @@ sealed class Widget : Form {
         Box(g,new Rectangle(width*transparency/80,y-D(4),D(9),D(9)),Gray(208),D(5));
     }
     void MetricLabel() {
-        metric.Text=(used?"사용률":"잔여율")+" ⇄";
-        metric.AccessibleName=used?"사용률 · 잔여율로 전환":"잔여율 · 사용률로 전환";
-        hints.SetToolTip(metric,used?"잔여율로 전환":"사용률로 전환");
+        string label=used?"사용률":"잔여율", hint=used?"잔여율로 전환":"사용률로 전환";
+        metric.Enabled=states.Count>0;
+        metric.Text=label+" ⇄";
+        metric.AccessibleName=metric.Enabled?label+" · "+hint:label;
+        hints.SetToolTip(metric,metric.Enabled?hint:"");
     }
     void SetMetric(bool showUsed) {
-        if(used==showUsed) return;
+        if(used==showUsed || states.Count==0) return;
         used=showUsed;MetricLabel();from=weight;
         if(SystemInformation.IsMenuAnimationEnabled) {elapsed.Restart();animation.Start();}
         else {animation.Stop();weight=used?1:0;body.Invalidate();}
@@ -329,6 +331,7 @@ sealed class Widget : Form {
                 if(!Meter.Sources.Contains(key)) return;
                 if(e.Data[0]=='+') {states[key]=new State();Refresh(key);}
                 else if(e.Data[0]=='-') states.Remove(key);
+                RefreshStatus();
                 LayoutWidget();Save();
             })); } catch(InvalidOperationException) {}
         };
@@ -345,22 +348,24 @@ sealed class Widget : Form {
     void RefreshStatus() {
         if(!ready || !Visible) return;
         int wait=WaitMilliseconds();
-        bool busy=reads>0,available=!busy && wait==0;
+        bool connected=states.Count>0;
+        bool busy=connected && reads>0,available=connected && !busy && wait==0;
+        refresh.Enabled=connected;
         refreshMenu.Enabled=available;
         refresh.Cursor=available?Cursors.Hand:Cursors.Default;
         refresh.ForeColor=available?white:Gray(105);
         refresh.Text=busy?"":"↻";
-        string hint=busy?"조회 중…":available?"새로 고침":((wait+999)/1000)+"초 후 새로고침 가능";
+        string hint=!connected?"":busy?"조회 중…":available?"새로 고침":((wait+999)/1000)+"초 후 새로고침 가능";
         if(hints.GetToolTip(refresh)!=hint) hints.SetToolTip(refresh,hint);
         refresh.Invalidate();
-        if(available) refreshTimer.Stop();
+        if(!connected || available) refreshTimer.Stop();
         else {
             refreshTimer.Interval=busy?100:(wait-1)%1000+1;
             refreshTimer.Start();
         }
     }
     void ManualRefresh() {
-        if(reads==0 && WaitMilliseconds()==0) UpdateAll();
+        if(states.Count>0 && reads==0 && WaitMilliseconds()==0) UpdateAll();
     }
     void UpdateAll() {
         if(!Visible || states.Values.Any(s=>s.Busy)) return;
@@ -454,7 +459,7 @@ sealed class Widget : Form {
         tips.Clear();
         var summary=new List<string>();
         int y=0,w=body.Width;
-        if(states.Count==0) TextAt(g,"⋯ → 설정에서 AI를 연결하세요",normal,muted,body.ClientRectangle);
+        if(states.Count==0) TextAt(g,"설정에서 AI를 연결하세요.",normal,muted,body.ClientRectangle);
         foreach(string key in Meter.Sources.Where(states.ContainsKey)) {
             var state=states[key];
             summary.Add(key);

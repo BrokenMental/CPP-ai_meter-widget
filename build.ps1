@@ -10,7 +10,7 @@ $refs = @("/r:$fx\WPF\PresentationFramework.dll", "/r:$fx\WPF\PresentationCore.d
 if ($LASTEXITCODE) { throw "Test build failed" }
 & "$buildDir\Check.exe"
 if ($LASTEXITCODE) { throw "Tests failed" }
-& "$fx\csc.exe" /nologo /codepage:65001 /optimize+ /target:winexe /win32icon:assets/AiMeterWidget.ico /resource:Settings.xaml "/out:$OutDir\AiMeterWidget.Forms.exe" @refs Usage.cs Widget.cs Settings.cs Worker.cs
+& "$fx\csc.exe" /nologo /codepage:65001 /optimize+ /target:winexe /win32icon:assets/AiMeterWidget.ico /resource:Settings.xaml "/out:$OutDir\AiMeterWidget.Forms.exe" @refs "/r:$fx\WPF\UIAutomationClient.dll" "/r:$fx\WPF\UIAutomationTypes.dll" Usage.cs Widget.cs Settings.cs Worker.cs TerminalTab.cs CodexLauncher.cs
 if ($LASTEXITCODE) { throw "Widget build failed" }
 if ($FormsOnly) {return}
 $compiler = '.\bin\llvm-mingw-20261202-ucrt-x86_64\bin\clang++.exe'

@@ -29,7 +29,11 @@ Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 �
 
 1. Windows x64와 .NET Framework 4.8 환경에서 `AiMeterWidget-win-x64.zip`을 압축 해제합니다. 업데이트할 때는 기존 위젯을 종료하고 ZIP의 파일을 함께 교체합니다.
 2. `AiMeterWidget.exe`와 `AiMeterWidget.Forms.exe`를 같은 폴더에 두고 **AiMeterWidget.exe**를 실행합니다.
-3. **⋯ → 설정**에서 표시할 AI를 고릅니다. Codex와 Antigravity는 각 CLI에 먼저 로그인하세요.
+3. **설정**에서 표시할 AI를 고릅니다. Codex와 Antigravity는 각 CLI에 먼저 로그인하세요.
+
+설정의 **AI 연결**에서 사용할 AI를 켜고, 이름 옆의 **작업 알림 연결**을 눌러 한 번만 동의하세요. **알림 등록됨**이 보이면 평소처럼 터미널에서 AI를 실행하면 됩니다. **AI 터미널 열기**는 선택 사항입니다.
+
+Codex, Claude Code, Antigravity, GitHub Copilot CLI를 지원합니다. Windows Terminal 탭이나 독립 콘솔 창을 식별하면 해당 작업으로 돌아올 때 미확인 점이 사라집니다. IDE 창으로 전환해도 표시는 남습니다. [작업 알림과 실행 환경별 지원 범위](docs/codex-status.md)
 
 ## 화면 조작법
 

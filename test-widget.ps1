@@ -5,6 +5,61 @@ $previewDir=(New-Item -ItemType Directory -Force "$PSScriptRoot\$OutDir\build\pr
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient
 [Windows.Forms.Application]::EnableVisualStyles()
 $assembly=[Reflection.Assembly]::LoadFile("$PSScriptRoot\$OutDir\AiMeterWidget.Forms.exe")
+$installHooks=$assembly.GetType('AiLauncher').GetMethod('InstallHooks',[Reflection.BindingFlags]'Static,NonPublic')
+$no=[Func[string,bool]]{param($text) return $false}
+$yes=[Func[string,bool]]{param($text) return $true}
+foreach($provider in 'Claude Code','Antigravity','GitHub Copilot'){
+    $file=[IO.Path]::Combine($previewDir,[guid]::NewGuid().ToString('N')+'.json')
+    if($provider -eq 'Claude Code'){[IO.File]::WriteAllText($file,'{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"example"}]}]}}')}
+    if($provider -eq 'Antigravity'){[IO.File]::WriteAllText($file,'{"existing":{"enabled":false}}')}
+    if($installHooks.Invoke($null,@($provider,$file,$no))){throw 'Consent declined'}
+    if(!$installHooks.Invoke($null,@($provider,$file,$yes))){throw 'Install failed'}
+    if(!$installHooks.Invoke($null,@($provider,$file,$no))){throw 'Unexpected repeated approval'}
+    $saved=Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
+    if($provider -eq 'Claude Code' -and ($saved.theme -ne 'dark' -or $saved.hooks.Stop.Count -ne 2 -or
+        $saved.hooks.Stop[0].hooks[0].command -ne 'example')){throw 'Existing Claude settings changed'}
+    if($provider -eq 'Antigravity' -and (!$saved.existing -or !$saved.'ai-meter-widget'.Stop)){throw 'Missing Antigravity hook'}
+    if($provider -eq 'GitHub Copilot' -and !$saved.hooks.agentStop){throw 'Missing Copilot hook'}
+}
+$terminalState=$assembly.GetType('Worker').GetMethod('TerminalStatusLine',[Reflection.BindingFlags]'Static,NonPublic')
+function Convert-TerminalHook([string]$mode,$fields) {
+ $fields.cwd='C:\Parent\Project'
+ $json=[string]($fields | ConvertTo-Json -Compress)
+ $terminalState.Invoke($null,@($mode,$json,[long]100))
+}
+$claude=@{hook_event_name='Stop';session_id='same';last_assistant_message='synthetic'}
+$agy=@{hookEventName='Stop';conversationId='same';fullyIdle=$true;terminationReason='NO_TOOL_CALL'}
+$copilot=@{sessionId='same';transcriptPath='synthetic'}
+if((Convert-TerminalHook '--claude-hook' $claude) -cne "done`tClaude:same`t`tProject`t100"){throw 'Claude completion'}
+if((Convert-TerminalHook '--agy-hook' $agy) -cne "done`tAntigravity:same`t`tProject`t100"){throw 'Antigravity completion'}
+if((Convert-TerminalHook '--copilot-stop' $copilot) -cne "done`tCopilot:same`t`tProject`t100"){throw 'Copilot completion'}
+$agy.fullyIdle=$false
+if($null -ne (Convert-TerminalHook '--agy-hook' $agy)){throw 'Antigravity background activity'}
+$agy.fullyIdle=$true
+$agy.rootConversationId='parent'
+if($null -ne (Convert-TerminalHook '--agy-hook' $agy)){throw 'Antigravity subagent'}
+$projectState=$assembly.GetType('Worker').GetMethod('CodexStatusLine',[Reflection.BindingFlags]'Static,NonPublic')
+$hookInput=@{hook_event_name='Stop';session_id='session-a';turn_id='turn-a';cwd='C:\Parent\Project';last_assistant_message='synthetic answer';prompt='synthetic prompt'}
+function Convert-HookInput($inputFields,[long]$stamp) {
+ $json=[string]($inputFields | ConvertTo-Json -Compress)
+ $projectState.Invoke($null,@($json,$stamp))
+}
+$line=Convert-HookInput $hookInput 123
+if($line -cne "done`tsession-a`tturn-a`tProject`t123"){throw 'Codex hook forwards unexpected fields'}
+$hookInput['agent_id']='subagent'
+if($null -ne (Convert-HookInput $hookInput 124)){throw 'subagent changed parent status'}
+$hookInput.Remove('agent_id')
+$hookInput['tool_name']='request_user_input'
+$hookInput['hook_event_name']='PreToolUse'
+if((Convert-HookInput $hookInput 125) -cne "input`tsession-a`tturn-a`tProject`t125"){throw 'Codex input request'}
+$hookInput['hook_event_name']='PostToolUse'
+if((Convert-HookInput $hookInput 126) -cne "work`tsession-a`tturn-a`tProject`t126"){throw 'Codex input resolution'}
+$hookInput['tool_name']='Bash'
+if($null -ne (Convert-HookInput $hookInput 127)){throw 'Unrelated tool changed input state'}
+$hookInput['hook_event_name']='PostModelRequest'
+$hookInput['status']='failed'
+$hookInput['error']='synthetic error details'
+if((Convert-HookInput $hookInput 125) -cne "error`tsession-a`tturn-a`tProject`t125"){throw 'Codex error hook projection'}
 $type=$assembly.GetType('Widget')
 $w=[Activator]::CreateInstance($type,$true)
 $flags=[Reflection.BindingFlags]'Instance,NonPublic'
@@ -78,9 +133,15 @@ try {
  $custom.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
  Pump-Messages 300
  if($states.ContainsKey('Antigravity')){throw 'disconnect'}
+ if(!$radio.Current.IsEnabled){throw 'metric disabled with one AI selected'}
+ $codex=$window.FindFirst([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Codex'))
+ $codex.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+ Pump-Messages 300
+ if($states.Count -ne 0 -or $radio.Current.IsEnabled){throw 'settings metric enabled with no AI selected'}
  $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
  Pump-Messages 1200
  if((Read-Field settings) -or !$w.Enabled){throw 'child not released'}
+ if((Read-Field metric).Enabled -or (Read-Field refresh).Enabled -or (Read-Field refreshMenu).Enabled){throw 'widget controls enabled with no AI selected'}
  if($before -eq (Read-Field used)){throw 'change not applied'}
  $file=Read-Field config
  Invoke-Widget Save

@@ -107,7 +107,7 @@ class Meter {
         return rows;
     }
 
-    static string Locate(string name) {
+    internal static string Locate(string name) {
         var paths = (Environment.GetEnvironmentVariable("PATH")??"").Split(';')
             .Concat(new[]{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"npm"), Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"agy","bin")});
         foreach (string path in paths) {
@@ -115,6 +115,10 @@ class Meter {
             if (!Path.IsPathRooted(dir)) continue;
             string exe=Path.Combine(dir,name+".exe");
             if (File.Exists(exe)) return exe;
+            if(name=="claude" || name=="copilot") {
+                string shim=Path.Combine(dir,name+".cmd");
+                if(File.Exists(shim)) return shim;
+            }
             if (name=="codex") {
                 string arch=Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE")=="ARM64"?"arm64":"x64";
                 string vendor=Path.Combine(dir,@"node_modules\@openai\codex\node_modules\@openai\codex-win32-"+arch, "vendor", (arch=="x64"?"x86_64":"aarch64")+"-pc-windows-msvc");
@@ -156,6 +160,13 @@ class Meter {
         }
     }
     static string Cli(bool codex) {
+        return RunCli(codex,"account/rateLimits/read",null);
+    }
+    internal static Map CodexSettings(string method,object args) {
+        Directory.CreateDirectory(Home);
+        return (Map)Parse(RunCli(true,method,args))["result"];
+    }
+    static string RunCli(bool codex,string method,object args) {
         var start=new ProcessStartInfo(Locate(codex?"codex":"agy"),codex?"app-server":"usage --json") {
             UseShellExecute=false, CreateNoWindow=true, RedirectStandardInput=true,
             RedirectStandardOutput=true, RedirectStandardError=true, StandardOutputEncoding=Encoding.UTF8,
@@ -174,9 +185,10 @@ class Meter {
                     }
                     // Separate any console encoding preamble from the first JSON line.
                     Send(p,"");
-                    Rpc(p,1,"initialize",new {clientInfo=new {name="ai_meter",version="1.0",title="AI Meter Widget"}});
+                    Rpc(p,1,"initialize",new {clientInfo=new {name="ai_meter",version="1.0",title="AI Meter Widget"},
+                        capabilities=new {experimentalApi=method=="hooks/list"}});
                     Send(p,"{\"method\":\"initialized\"}");
-                    return Rpc(p,2,"account/rateLimits/read",null);
+                    return Rpc(p,2,method,args);
                 });
                 if (Task.WaitAny(new Task[]{task},25000)<0) throw new InvalidDataException("조회 시간 초과");
                 return task.GetAwaiter().GetResult();

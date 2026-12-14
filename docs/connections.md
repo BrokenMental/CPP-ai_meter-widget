@@ -1,5 +1,7 @@
 # 서비스별 연결 방법
 
+[AI 터미널 작업 알림과 IDE 지원 범위](codex-status.md)
+
 [AI Meter 사용 안내](../README.md)
 
 - **Codex**는 로그인한 codex.exe 또는 npm 설치본의 [App Server](https://developers.openai.com/codex/app-server/)에서 account/rateLimits/read를 요청한다. 응답이 없으면 최대 25초 후 CODEX_HOME(기본 %USERPROFILE%\.codex)의 sessions 아래 최근 8일간 날짜별 최신 파일 4개씩에서 끝 512 KiB의 token_count 한도 정보를 찾는다. 변경되지 않은 기록을 다시 탐색하는 비용을 줄이기 위해 %LOCALAPPDATA%\AiMeter\session-index-v1.txt에 파일 경로·크기·생성 시각·수정 시각·메타데이터 변경 시각을 조합한 해시와 한도 기록 시각, 무결성 검사용 SHA-256을 저장한다. 검증에 실패하면 세션 파일을 다시 읽어 인덱스를 재구축한다. 이 파일을 지우면 다음 조회 시 다시 만든다. 미완성 행과 미래 시각 기록은 건너뛰고 파일별 마지막 유효 기록 중 시각이 가장 최근인 값을 사용한다. 위젯은 같은 초의 기록도 밀리초 단위로 비교한다. 세션 기록 표시는 로컬 과거 값으로 계정 전환 후 이전 계정 자료일 수 있다. 대화 내용을 별도로 저장하거나 외부 전송하지 않는다.

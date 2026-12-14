@@ -175,6 +175,14 @@ static class Settings {
                 dialog=(Window)System.Windows.Markup.XamlReader.Load(stream);
             ConfigureTheme(dialog,args);
             ConfigurePassThrough(dialog);
+            var refreshAlerts=new List<Action>();
+            ((Button)dialog.FindName("ConnectAi")).Click+=delegate {
+                AiLauncher.ConnectOnly();
+                foreach(var refresh in refreshAlerts) refresh();
+            };
+            ((Button)dialog.FindName("OpenCodexTab")).Click+=delegate {
+                if(AiLauncher.Open()) dialog.Close();
+            };
             var owner=new System.Windows.Interop.WindowInteropHelper(dialog);
             owner.Owner=new IntPtr(long.Parse(args[2]));
             parent.EnableRaisingEvents=true;
@@ -210,8 +218,11 @@ static class Settings {
                 {"Custom","custom.json · 직접 연결"}
             };
             var count=(TextBlock)dialog.FindName("Count");
-            Action updateCount=delegate {count.Text=states.Count+" / "+Meter.Sources.Length+" 선택";};
-            updateCount();
+            Action updateSelection=delegate {
+                count.Text=states.Count+" / "+Meter.Sources.Length+" 선택";
+                remaining.IsEnabled=usage.IsEnabled=states.Count>0;
+            };
+            updateSelection();
             var sources=(StackPanel)dialog.FindName("Sources");
             foreach(string source in Meter.Sources) {
                 var item=new CheckBox {Content=source,IsChecked=states.Contains(source),ToolTip=hints[source]};
@@ -219,11 +230,53 @@ static class Settings {
                 RoutedEventHandler changed=delegate {
                     if(item.IsChecked==true) states.Add(source);
                     else states.Remove(source);
-                    updateCount();Emit((item.IsChecked==true?"+":"-")+source);
+                    updateSelection();Emit((item.IsChecked==true?"+":"-")+source);
                 };
                 item.Checked+=changed;
                 item.Unchecked+=changed;
-                sources.Children.Add(item);
+                if(nativeOwner==IntPtr.Zero) {
+                    sources.Children.Add(item);
+                    continue;
+                }
+                var row=new Grid {Height=40};
+                row.Children.Add(item);
+                var alerts=new Button {
+                    HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center,
+                    Margin=new Thickness(0,0,59,0),Padding=new Thickness(8,3,8,3),FontSize=12,
+                    Cursor=System.Windows.Input.Cursors.Hand,Visibility=Visibility.Collapsed
+                };
+                System.Windows.Automation.AutomationProperties.SetAutomationId(alerts,"Alert-"+source);
+                ToolTipService.SetShowOnDisabled(alerts,true);
+                Action refresh=delegate {
+                    var status=item.IsChecked==true?AiLauncher.Status(source):AiLauncher.Registration.Unsupported;
+                    alerts.Visibility=status==AiLauncher.Registration.Unsupported?Visibility.Collapsed:Visibility.Visible;
+                    alerts.IsEnabled=status!=AiLauncher.Registration.MissingCli;
+                    switch(status) {
+                    case AiLauncher.Registration.Registered:
+                        alerts.Content="알림 등록됨";
+                        alerts.ToolTip="등록된 작업 알림의 연결 상태를 확인합니다.";
+                        break;
+                    case AiLauncher.Registration.MissingCli:
+                        alerts.Content="알림용 CLI 필요";
+                        alerts.ToolTip=source+" CLI를 설치한 후 작업 알림을 연결하세요.";
+                        break;
+                    case AiLauncher.Registration.Check:
+                        alerts.Content="알림 설정 확인";
+                        alerts.ToolTip="작업 알림 설정을 읽지 못했습니다. 눌러서 확인하세요.";
+                        break;
+                    default:
+                        alerts.Content="작업 알림 연결";
+                        alerts.ToolTip=source+"의 작업 완료 알림을 받으려면 한 번만 연결하세요.";
+                        break;
+                    }
+                };
+                alerts.Click+=delegate {AiLauncher.ConnectOnly(source);refresh();};
+                item.Checked+=delegate {refresh();};
+                item.Unchecked+=delegate {refresh();};
+                refreshAlerts.Add(refresh);
+                row.Children.Add(alerts);
+                sources.Children.Add(row);
+                refresh();
             }
             dialog.ShowDialog();
         }

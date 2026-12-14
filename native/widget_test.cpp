@@ -193,7 +193,93 @@ static void testPendingQueries() {
     assert(deferredAgy.raw.empty() && !source.selected);
 }
 
+static void testCodexStatuses() {
+    auto send=[](wstring line) {
+        COPYDATASTRUCT data{codexStatusMessage,DWORD(line.size()*sizeof(wchar_t)),line.data()};
+        return proc(nullptr,WM_COPYDATA,0,LPARAM(&data))!=0;
+    };
+    assert(!send(L"approval\tbroken"));
+    assert(!send(L"approval\tbad/session\tturn-a\tAlpha\t1"));
+    assert(send(L"submit\tsession-a\tturn-a\tAlpha & Beta\t10"));
+    assert(send(L"approval\tsession-a\tturn-a\tAlpha & Beta\t20"));
+    assert(!send(L"submit\tsession-a\tturn-a\tAlpha & Beta\t21"));
+    assert(unreadCount()==1);
+    proc(nullptr,WM_COMMAND,markCodexRead,0);
+    assert(send(L"approval\tsession-a\tturn-a\tAlpha & Beta\t22"));
+    assert(unreadCount()==0);
+    assert(send(L"submit\tsession-b\tturn-b\tOther\t30"));
+    assert(!send(L"work\tsession-a\tturn-a\tAlpha & Beta\t15"));
+    assert(codexStatuses[0].session==L"session-b" && codexStatuses[1].event==L"approval");
+    assert(send(L"error\tsession-a\tturn-a\tAlpha & Beta\t40"));
+    assert(send(L"work\tsession-a\tturn-a\tAlpha & Beta\t50"));
+    assert(send(L"input\tsession-a\tturn-a\tAlpha & Beta\t51"));
+    assert(unreadCount()==1 && codexStatuses.front().event==L"input");
+    assert(send(L"work\tsession-a\tturn-a\tAlpha & Beta\t52"));
+    assert(unreadCount()==0);
+    assert(send(L"done\tsession-a\tturn-a\tAlpha & Beta\t60"));
+    assert(!send(L"approval\tsession-a\tturn-a\tAlpha & Beta\t70"));
+    assert(send(L"end\tsession-b\t\tOther\t80"));
+    auto menu=CreatePopupMenu();
+    appendCodexStatuses(menu);
+    auto submenu=GetSubMenu(menu,0);
+    assert(submenu && GetMenuItemCount(submenu)==4 && unreadCount()==1);
+    wchar_t row[128]{};
+    assert(GetMenuStringW(submenu,0,row,128,MF_BYPOSITION));
+    assert(wstring(row)==L"Codex · ● Alpha && Beta · ession-a · 답변 완료");
+    proc(nullptr,WM_COMMAND,markCodexRead,0);
+    assert(!unreadCount());
+    DestroyMenu(menu);
+    assert(send(L"submit\tsession-a\tturn-new\tAlpha & Beta\t90"));
+    assert(!send(L"done\tsession-a\tturn-a\tAlpha & Beta\t95"));
+    assert(send(L"interrupt\tsession-a\tturn-new\tAlpha & Beta\t100"));
+    assert(send(L"done\tsession-c\tturn-c\tAlpha\t101\t123456789abc"));
+    assert(send(L"approval\tsession-d\tturn-d\tAlpha\t102\t123456789def"));
+    assert(!readFocusedTab(L"") && !readFocusedTab(L"000000000000") && unreadCount()==2);
+    assert(readFocusedTab(L"Codex-123456789abc") && unreadCount()==1);
+    assert(!readFocusedTab(L"Codex-123456789abc") && codexStatuses.front().unread);
+    assert(readFocusedTab(L"Codex-123456789def") && codexStatuses.front().event==L"approval");
+    assert(send(L"input\tsession-e\tturn-e\tBeta\t103\t123456789def"));
+    assert(!readFocusedTab(L"Codex-123456789def") && unreadCount()==1);
+    assert(!send(L"input\tsession-f\tturn-f\tBeta\t104\tbad id"));
+    codexStatuses.clear();
+    for(wstring provider:{L"Claude",L"Antigravity",L"Copilot"}) {
+        assert(send(L"submit\t"+provider+L":same\t\tProject\t1\t123456789abc"));
+        assert(send(L"done\t"+provider+L":same\t\tProject\t2\t123456789abc"));
+    }
+    assert(unreadCount()==3 && !readFocusedTab(L"Codex-123456789abc"));
+    assert(readFocusedTab(L"Claude-123456789abc") && unreadCount()==2);
+    assert(readFocusedTab(L"Antigravity-123456789abc") && unreadCount()==1);
+    assert(readFocusedTab(L"Copilot-123456789abc") && unreadCount()==0);
+    assert(send(L"submit\tClaude:same\t\tProject\t3\t123456789abc"));
+    assert(send(L"done\tClaude:same\t\tProject\t4\t123456789abc"));
+    assert(unreadCount()==1);
+    codexStatuses.clear();
+    wstring console=L"c00001234000056780123456789abcdef";
+    assert(!send(L"done\tbad\t\tProject\t1\t"+console.substr(0,32)));
+    assert(!send(L"done\tbad\t\tProject\t1\tw"+console.substr(1)));
+    assert(send(L"done\tconsole-a\t\tProject\t1\t"+console));
+    assert(!readFocusedTab(console.substr(0,32)+L"0") && unreadCount()==1);
+    assert(readFocusedTab(console) && unreadCount()==0);
+    assert(send(L"done\tconsole-b\t\tProject\t2\t"+console));
+    assert(!readFocusedTab(console) && unreadCount()==1);
+    codexStatuses.clear();
+    auto directId=console.substr(1);
+    assert(!send(L"done\tbad\t\tProject\t1\tu"+directId+L"x"));
+    assert(send(L"done\tdirect\t\tProject\t1\tu"+directId));
+    assert(codexStatuses.front().direct() && !codexStatuses.front().console());
+    assert(!readFocusedTab(console) && readFocusedTab(L"u"+directId));
+    assert(send(L"done\tactive\t\tProject\t2\tf"+directId));
+    assert(codexStatuses.front().direct() && unreadCount()==0);
+    codexStatuses.clear();
+    for(int i=0;i<1000;i++)
+        assert(send(L"submit\tbulk-"+to_wstring(i)+L"\tturn\tBulk\t"+to_wstring(101+i)));
+    assert(codexStatuses.size()==64 && codexStatuses.front().session==L"bulk-999" &&
+        codexStatuses.back().session==L"bulk-936");
+    codexStatuses.clear();
+}
+
 int main() {
+    testCodexStatuses();
     win=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
         0,0,100,100,nullptr,nullptr,nullptr,nullptr);
     assert(win && !clickThrough());
@@ -203,8 +289,10 @@ int main() {
         assert(GetMenuItemID(menu,0)==Settings);
         auto state=GetMenuState(menu,TogglePassThrough,MF_BYCOMMAND);
         assert(state!=UINT(-1) && bool(state&MF_CHECKED)==enabled);
-        assert(GetMenuItemCount(menu)==5);
-        assert(GetMenuItemID(menu,3)==(schedule.hidden?ShowWidget:Hide));
+        assert(GetMenuItemCount(menu)==7);
+        assert(GetMenuItemID(menu,3)==ConnectAi);
+        assert(GetMenuItemID(menu,4)==OpenCodexTab);
+        assert(GetMenuItemID(menu,5)==(schedule.hidden?ShowWidget:Hide));
         DestroyMenu(menu);
         proc(win,WM_COMMAND,TogglePassThrough,0);
         assert(clickThrough()!=enabled);
@@ -513,11 +601,27 @@ int main() {
     }
     current=-1;pending=0;single=false;browsing=noSource;
     testPendingQueries();
+    testing=false;
     for(auto& source:sources) source.selected=false;
+    assert(!canRefresh() && refreshStatus().empty());
+    auto emptyMenu=widgetMenu(false);
+    assert(GetMenuState(emptyMenu,Refresh,MF_BYCOMMAND)&MF_GRAYED);
+    DestroyMenu(emptyMenu);
+    const bool savedMetric=used;
+    assert(hint(metricStart+12,12).empty());
+    click(metricStart+12,12,false);
+    proc(win,WM_KEYDOWN,VK_SPACE,0);
+    settingsChanged(used?L"remaining":L"used");
+    assert(used==savedMetric);
+    const auto priorManual=manualUntil;
+    click(width-27,height-21,false);
+    proc(win,WM_KEYDOWN,VK_F5,0);
+    proc(win,WM_COMMAND,Refresh,0);
+    assert(!pending && manualUntil==priorManual);
     sources[3].selected=true;
+    assert(!hint(metricStart+12,12).empty() && used==savedMetric);
     plans[3].lastActivity=time(nullptr);
     plans[3].finish(time(nullptr),true);
-    testing=false;
     helper=L"";
     queryFinished();
     nextSource();

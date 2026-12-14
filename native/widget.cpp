@@ -5,8 +5,10 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <wtsapi32.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cerrno>
 #include <optional>
 #include <string_view>
@@ -15,14 +17,15 @@
 #include "model.h"
 #include "child.h"
 #include "activity.h"
+#include "codex_status.h"
 
 namespace {
 constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3;
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
-enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy};
-enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget};
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole};
+enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, OpenCodexTab, ConnectAi};
 struct Palette {
     COLORREF background,card,muted,text,strong,accent,warning,critical,rail,button,group,error;
 };
@@ -130,8 +133,9 @@ void queryFinished() {refreshReady=GetTickCount64()+5000;}
 int waitSeconds(ULONGLONG now) {
     return now>=refreshReady?0:int((refreshReady-now+999)/1000);
 }
-bool canRefresh() {return current<0 && !pending && !waitSeconds(GetTickCount64());}
+bool canRefresh() {return visibleSource()!=noSource && current<0 && !pending && !waitSeconds(GetTickCount64());}
 wstring refreshStatus() {
+    if(visibleSource()==noSource) return L"";
     if(current>=0 || pending) return L"조회 중…";
     int seconds=waitSeconds(GetTickCount64());
     return seconds?to_wstring(seconds)+L"초 후 새로고침 가능":L"새로 고침";
@@ -218,6 +222,11 @@ void loadConfig() {
         if(line==L"mini") view=Mini;
         if(line==L"simple") view=Simple;
         if(line==L"used") used=true;
+        if(line.find(L"codexAlerts=")==0) {
+            auto value=line.substr(12);
+            if(!value.empty() && value.size()<=2 && value.find_first_not_of(L"0123456789")==wstring::npos &&
+               _wtoi(value.c_str())<=31) codexOptions=_wtoi(value.c_str());
+        }
         if(line.find(L"transparency=")==0) transparency=std::clamp(_wtoi(line.c_str()+13),0,80);
         for(size_t i=0;i<sources.size();i++) {
             auto key=L"collapsed."+sources[i].name+L"=";
@@ -275,6 +284,7 @@ bool writeConfig() {
     if(savedView==Mini) fputs("mini\r\n",file);
     if(savedView==Simple) fputs("simple\r\n",file);
     if(used) fputs("used\r\n",file);
+    fprintf(file,"codexAlerts=%d\r\n",codexOptions);
     bool ok=!ferror(file);
     std::optional<std::string> replacement,currentBytes;
     if(fclose(file)==0 && ok && readBytes(temp,replacement) && replacement && readBytes(config,currentBytes)) {
@@ -578,7 +588,7 @@ void paintSimple() {
     ringLimit=max(0,int(items.size())-2);
     firstRing=std::clamp(firstRing,0,ringLimit);
     int cy=header+ringRadius+7;
-    if(items.empty()) label(L"⋯ → 설정에서 AI를 연결하세요",0,cy-12,width,24,1,colors().muted,DT_CENTER);
+    if(items.empty()) label(L"설정에서 AI를 연결하세요.",0,cy-12,width,24,1,colors().muted,DT_CENTER);
     if(!aiArrows() && firstRing) label(L"‹",0,cy-18,20,36,7,colors().text,DT_CENTER);
     if(!aiArrows() && firstRing<ringLimit) label(L"›",width-20,cy-18,20,36,7,colors().text,DT_CENTER);
     for(int pos=0;pos<2 && firstRing+pos<int(items.size());pos++) {
@@ -684,7 +694,7 @@ bool onSlider(int x,int y) {
 wstring opacityHint() {return L"위젯 투명도 "+to_wstring(transparency)+L"%";}
 void paintRefresh() {
     int cy=height-21;
-    if(current<0) {
+    if(current<0 || visibleSource()==noSource) {
         label(L"↻",width-42,cy-13,30,26,4,canRefresh()?colors().text:light?RGB(137,147,160):RGB(105,105,105),DT_CENTER);
         return;
     }
@@ -699,7 +709,7 @@ void paintRefresh() {
 }
 // Reuse the worker's pipe timer and redraw only the spinner while polling.
 void spinRefresh() {
-    if(compactMini) return;
+    if(compactMini || visibleSource()==noSource) return;
     if(current<0 || schedule.paused() || !buffer.dc || GetUpdateRect(win,nullptr,FALSE)) return;
     int left=width-38,top=height-32;
     box(left,top,22,22,colors().background);
@@ -713,8 +723,10 @@ constexpr int metricStart=106;
 void paintHeader() {
     constexpr int top=0,button=24;
     label(L"AI Meter Widget",12,top,94,button,6,colors().muted);
-    label(used?L"사용률":L"잔여율",metricStart+4,top+2,34,button-2,11,colors().text);
-    label(L"⇄",metricStart+36,top,16,button,9);
+    if(unreadCount()) box(3,9,6,6,light?RGB(177,84,0):RGB(255,176,83),3);
+    auto metricColor=visibleSource()!=noSource?colors().text:colors().muted;
+    label(used?L"사용률":L"잔여율",metricStart+4,top+2,34,button-2,11,metricColor);
+    label(L"⇄",metricStart+36,top,16,button,9,metricColor);
     int x=width-scopeOffset+7,y=top+7;
     if(single) {
         box(x,y,10,10,colors().text,3);
@@ -864,7 +876,7 @@ void paintContents() {
         }
         y+=h;
     }
-    if(y==header) label(compactMini?L"트레이 설정에서 AI를 연결하세요":L"⋯ → 설정에서 AI를 연결하세요",16,header+7,width-32,20,1,colors().muted);
+    if(y==header) label(L"설정에서 AI를 연결하세요.",16,header+7,width-32,20,1,colors().muted);
     if(maxScroll) box(width-(aiArrows()?20:10),header+scroll*(viewHeight-24)/maxScroll,3,24,colors().muted,2);
     RestoreDC(buffer.dc,saved);
 }
@@ -884,7 +896,7 @@ void setOpacity(int n) {
     invalidate();
 }
 void setUsed(bool next) {
-    if(next==used) return;
+    if(next==used || visibleSource()==noSource) return;
     used=next;
     BOOL enabled=TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0);
@@ -1216,6 +1228,7 @@ void settingsChanged(const wstring& command) {
         plans[i].interval(minutes);
         plans[i].lastActivity=time(nullptr);
         updateWatches();
+        syncRefresh();
         if(current<0 && pending && !testing) nextSource();
         else armPoll();
         break;
@@ -1356,6 +1369,9 @@ HMENU widgetMenu(bool fromTray) {
     } else {
         AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
     }
+    AppendMenuW(menu,MF_STRING,ConnectAi,L"AI 작업 알림 연결");
+    AppendMenuW(menu,MF_STRING,OpenCodexTab,L"AI 터미널 열기");
+    appendCodexStatuses(menu);
     if(schedule.hidden) AppendMenuW(menu,MF_STRING,ShowWidget,L"위젯 표시");
     else AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
@@ -1386,7 +1402,8 @@ wstring hint(int x,int y) {
         if(x>=width-menuOffset) return L"메뉴";
         if(x>=width-viewOffset) return view==Simple?L"기본 보기":view==Mini?L"심플 보기":L"미니 보기";
         if(x>=width-scopeOffset) return single?L"전체 AI 보기":L"AI 한 개씩 보기";
-        if(x>=metricStart && x<metricStart+56) return used?L"잔여율로 전환":L"사용률로 전환";
+        if(x>=metricStart && x<metricStart+56 && visibleSource()!=noSource) return used?L"잔여율로 전환":L"사용률로 전환";
+        if(x<metricStart && unreadCount()) return L"AI 미확인 "+to_wstring(unreadCount())+L"건 · 메뉴에서 확인";
     } else if(y>=height-footer) {
         if(x>=width-42) return refreshStatus();
         if(x>=trackLeft()-1) return refreshHint(time(nullptr));
@@ -1417,7 +1434,7 @@ void syncRefresh() {
     if(activeMenu) EnableMenuItem(activeMenu,Refresh,MF_BYCOMMAND|(canRefresh()?MF_ENABLED:MF_GRAYED));
     if(schedule.paused()) return;
     auto now=GetTickCount64();
-    if(current<0 && now<refreshReady)
+    if(visibleSource()!=noSource && current<0 && now<refreshReady)
         SetTimer(win,Cooldown,UINT((refreshReady-now-1)%1000+1),nullptr);
     POINT p;
     if(tip && GetCursorPos(&p) && WindowFromPoint(p)==win && ScreenToClient(win,&p)
@@ -1443,7 +1460,8 @@ void mouseMove(int x,int y) {
         if(h.provider>=0) SetCursor(LoadCursorW(nullptr,IDC_HAND));
         break;
     }
-    if((y>=header && y<height-footer && arrow(x)) || (y<header && ((x>=metricStart && x<metricStart+56) || x>=width-scopeOffset)) ||
+    if((y>=header && y<height-footer && arrow(x)) ||
+        (y<header && (x>=width-scopeOffset || (x>=metricStart && x<metricStart+56 && visibleSource()!=noSource))) ||
         (y>=height-footer && ((x>=width-42 && canRefresh()) || onSlider(x,y))))
         SetCursor(LoadCursorW(nullptr,IDC_HAND));
 }
@@ -1525,9 +1543,157 @@ void click(int x,int y,bool twice) {
     }
 }
 
+constexpr UINT checkTerminalFocus=WM_APP+4;
+HWINEVENTHOOK foregroundHook=nullptr,titleHook=nullptr;
+wstring balloonSession;
+ULONGLONG balloonStarted=0;
+
+void CALLBACK terminalChanged(HWINEVENTHOOK,DWORD event,HWND window,LONG object,LONG,DWORD,DWORD) {
+    if(event==EVENT_OBJECT_NAMECHANGE && (object!=OBJID_WINDOW || window!=GetForegroundWindow())) return;
+    if(win) PostMessageW(win,checkTerminalFocus,0,0);
+}
+void watchTerminalFocus(bool needed) {
+    // Console hosts can omit the foreground WinEvent. Poll only while a console needs attention.
+    static bool checkingConsole=false;
+    bool pending=needed && std::any_of(codexStatuses.begin(),codexStatuses.end(),
+        [](const CodexStatus& item){return item.unread && item.console();});
+    if(pending && !checkingConsole) checkingConsole=SetTimer(win,CheckConsole,500,nullptr)!=0;
+    if(!pending && checkingConsole) {KillTimer(win,CheckConsole);checkingConsole=false;}
+    if(!needed) {
+        if(foregroundHook) UnhookWinEvent(foregroundHook);
+        if(titleHook) UnhookWinEvent(titleHook);
+        foregroundHook=titleHook=nullptr;
+        return;
+    }
+    constexpr DWORD flags=WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS;
+    if(!foregroundHook) foregroundHook=SetWinEventHook(EVENT_SYSTEM_FOREGROUND,EVENT_SYSTEM_FOREGROUND,
+        nullptr,terminalChanged,0,0,flags);
+    if(!titleHook) titleHook=SetWinEventHook(EVENT_OBJECT_NAMECHANGE,EVENT_OBJECT_NAMECHANGE,
+        nullptr,terminalChanged,0,0,flags);
+}
+wstring consoleIdentity(HWND window) {
+    wchar_t name[64]{};
+    DWORD pid=0;
+    if(!IsWindowVisible(window) || !GetClassNameW(window,name,64) || wcscmp(name,L"ConsoleWindowClass") ||
+       !GetWindowThreadProcessId(window,&pid)) return {};
+    auto host=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if(!host) return {};
+    FILETIME created,exitTime,kernel,user;
+    bool ok=GetProcessTimes(host,&created,&exitTime,&kernel,&user);
+    CloseHandle(host);
+    if(!ok) return {};
+    wchar_t key[34]{};
+    swprintf(key,34,L"c%08lx%08lx%08lx%08lx",HandleToULong(window),pid,created.dwHighDateTime,created.dwLowDateTime);
+    return key;
+}
+bool wezTermWindow(HWND window) {
+    DWORD pid=0;
+    if(!GetWindowThreadProcessId(window,&pid)) return false;
+    auto host=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if(!host) return false;
+    wchar_t path[1024]{};
+    DWORD size=1024;
+    bool ok=QueryFullProcessImageNameW(host,0,path,&size);
+    CloseHandle(host);
+    if(!ok) return false;
+    auto base=wcsrchr(path,L'\\');
+    return base && !_wcsicmp(base+1,L"wezterm-gui.exe");
+}
+void checkFocusedSession() {
+    if(schedule.locked || schedule.suspended) return;
+    auto window=GetForegroundWindow();
+    wchar_t name[64]{},title[128]{};
+    if(!window || IsIconic(window) || !GetClassNameW(window,name,64)) return;
+    wstring key;
+    if(!wcscmp(name,L"ConsoleWindowClass")) key=consoleIdentity(window);
+    else if(GetWindowTextW(window,title,128)>0 && wcslen(title)<=24 &&
+            std::any_of(codexStatuses.begin(),codexStatuses.end(),[&](const CodexStatus& item) {
+                return item.unread && !item.console() && item.tabTitle()==title;
+            }) && (!wcscmp(name,L"CASCADIA_HOSTING_WINDOW_CLASS") || wezTermWindow(window))) key=title;
+    if(window==GetForegroundWindow()) readFocusedTab(key);
+}
+void selectSession(const wstring& session) {
+    for(const auto& item:codexStatuses) {
+        if(item.session!=session || item.tab.empty() || item.event==L"end") continue;
+        if(item.console()) {
+            auto window=static_cast<HWND>(ULongToHandle(wcstoul(item.tab.substr(1,8).c_str(),nullptr,16)));
+            if(consoleIdentity(window)!=item.tab) return;
+            if(IsIconic(window)) ShowWindowAsync(window,SW_RESTORE);
+            SetForegroundWindow(window);
+            return;
+        }
+        Child selector;
+        if(selector.start(helper,L"--select-tab "+item.tabTitle()))
+            AllowSetForegroundWindow(GetProcessId(selector.process));
+        return;
+    }
+}
+Child tabWatcher;
+bool directPending() {
+    return std::any_of(codexStatuses.begin(),codexStatuses.end(),
+        [](const CodexStatus& item){return item.unread && item.direct();});
+}
+void updateCodexAlerts(const CodexStatus* alert) {
+    if(!win || !tray.hWnd) return;
+    checkFocusedSession();
+    if(directPending() && (!tabWatcher.process || tabWatcher.collect())) {
+        tabWatcher.close();
+        tabWatcher.start(helper,L"--watch-tabs "+to_wstring(UINT_PTR(win)));
+    }
+    watchTerminalFocus(std::any_of(codexStatuses.begin(),codexStatuses.end(),
+        [](const CodexStatus& item){return item.unread && !item.tab.empty();}));
+    int count=unreadCount();
+    auto title=wstring(L"AI Meter Widget");
+    if(count) title+=L" · AI 미확인 "+to_wstring(count)+L"건";
+    if(title!=tray.szTip) {
+        wcscpy(tray.szTip,title.c_str());
+        auto tipUpdate=tray;
+        tipUpdate.uFlags=NIF_TIP;
+        Shell_NotifyIconW(NIM_MODIFY,&tipUpdate);
+        invalidate();
+    }
+    if(testing || !alert || !alert->unread || schedule.locked || schedule.suspended) return;
+    // The tray callback carries no notification ID. Keep one click target per balloon.
+    if(!balloonSession.empty() && GetTickCount64()-balloonStarted<30000) return;
+    QUERY_USER_NOTIFICATION_STATE state;
+    if(FAILED(SHQueryUserNotificationState(&state)) || state!=QUNS_ACCEPTS_NOTIFICATIONS) return;
+    auto notice=tray;
+    notice.uFlags=NIF_INFO|NIF_REALTIME;
+    notice.dwInfoFlags=NIIF_INFO|NIIF_RESPECT_QUIET_TIME;
+    if(!(codexOptions&AlertSound)) notice.dwInfoFlags|=NIIF_NOSOUND;
+    auto caption=alert->displayName()+L" · "+statusName(alert->event);
+    wcscpy(notice.szInfoTitle,caption.c_str());
+    auto id=alert->shortId();
+    wcscpy(notice.szInfo,(alert->project+L" · "+id).c_str());
+    auto session=alert->session;
+    if(Shell_NotifyIconW(NIM_MODIFY,&notice)) {
+        balloonSession=session;
+        balloonStarted=GetTickCount64();
+    }
+}
+
 LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     if(message==taskbarCreated && taskbarCreated) {Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
     switch(message) {
+    case checkTerminalFocus:
+        updateCodexAlerts(nullptr);
+        return 0;
+    case WM_COPYDATA: {
+        auto packet=reinterpret_cast<const COPYDATASTRUCT*>(lp);
+        if(packet && packet->dwData==0x41494D32) {
+            if(packet->lpData && packet->cbData==33*sizeof(wchar_t) && !schedule.locked && !schedule.suspended) {
+                wstring id(static_cast<const wchar_t*>(packet->lpData),33);
+                if(id[0]==L'u' && readFocusedTab(id)) updateCodexAlerts(nullptr);
+            }
+            if(directPending()) return TRUE;
+            tabWatcher.close();
+            return FALSE;
+        }
+        const CodexStatus* alert=nullptr;
+        if(!lp || !receiveCodexStatus(*reinterpret_cast<const COPYDATASTRUCT*>(lp),alert)) return FALSE;
+        updateCodexAlerts(alert);
+        return TRUE;
+    }
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
         if(theme==Theme::System) {
@@ -1562,6 +1728,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
+        if(wp==CheckConsole) {updateCodexAlerts(nullptr);return 0;}
         if(wp==ReadSettings) readSettings();
         if(wp==SaveConfig) flushSave();
         if(wp==ExpireAgy && !deferredAgy.fresh()) deferredAgy.clear();
@@ -1602,16 +1769,39 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case WM_WTSSESSION_CHANGE:
         if(wp==WTS_SESSION_LOCK || wp==WTS_SESSION_UNLOCK) {
             schedule.locked=wp==WTS_SESSION_LOCK;pauseOrResume();
+            if(!schedule.locked) updateCodexAlerts(nullptr);
         }
         return 0;
     case WM_POWERBROADCAST:
         if(wp==PBT_APMSUSPEND || wp==PBT_APMRESUMEAUTOMATIC || wp==PBT_APMRESUMESUSPEND) {
             schedule.suspended=wp==PBT_APMSUSPEND;pauseOrResume();
+            if(!schedule.suspended) updateCodexAlerts(nullptr);
         }
         return TRUE;
     case WM_COMMAND:
+        if(LOWORD(wp)>=sessionBase && LOWORD(wp)-sessionBase<menuSessions.size()) {
+            selectSession(menuSessions[LOWORD(wp)-sessionBase]);
+            return 0;
+        }
+        if(LOWORD(wp)==markCodexRead) {
+            for(auto& item:codexStatuses) item.unread=false;
+            updateCodexAlerts(nullptr);
+            return 0;
+        }
+        if(LOWORD(wp)>=optionBase && LOWORD(wp)<optionBase+5) {
+            codexOptions^=1<<(LOWORD(wp)-optionBase);
+            save();
+            return 0;
+        }
         switch(LOWORD(wp)) {
         case Settings:openSettings();break;
+        case ConnectAi:
+        case OpenCodexTab: {
+            Child launcher;
+            if(launcher.start(helper,LOWORD(wp)==ConnectAi?L"--connect-ai":L"--ai-tab")) AllowSetForegroundWindow(GetProcessId(launcher.process));
+            else MessageBoxW(win,L"AiMeterWidget.Forms.exe 파일을 확인하세요.",L"AI Meter Widget",MB_ICONWARNING);
+            break;
+        }
         case Refresh:beginPoll();break;
         case Hide:hide();break;
         case ShowWidget:restore();break;
@@ -1663,11 +1853,18 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case Tray:
         if(lp==WM_LBUTTONUP) restore();
         else if(lp==WM_RBUTTONUP) popup(true);
+        else if(lp==NIN_BALLOONUSERCLICK && !balloonSession.empty()) {
+            auto session=balloonSession;
+            balloonSession.clear();
+            selectSession(session);
+        }
+        else if(lp==NIN_BALLOONHIDE || lp==NIN_BALLOONTIMEOUT) balloonSession.clear();
         return 0;
     case WM_ENDSESSION:
         if(wp) flushSave();
         return 0;
     case WM_DESTROY:
+        watchTerminalFocus(false);
         flushSave();
         WTSUnRegisterSessionNotification(hwnd);
         Shell_NotifyIconW(NIM_DELETE,&tray);

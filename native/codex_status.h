@@ -1,0 +1,160 @@
+#pragma once
+
+namespace {
+struct CodexStatus {
+    std::wstring session,turn,project,event;
+    unsigned long long stamp=0;
+    bool unread=false;
+    std::wstring tab;
+    std::wstring provider() const {
+        auto separator=session.find(L':');
+        return separator==session.npos?L"Codex":session.substr(0,separator);
+    }
+    std::wstring displayName() const {
+        auto name=provider();
+        if(name==L"Claude") return L"Claude Code";
+        if(name==L"Copilot") return L"GitHub Copilot";
+        return name;
+    }
+    bool console() const {return tab.size()==33 && tab[0]==L'c';}
+    bool direct() const {return tab.size()==33 && tab[0]==L'u';}
+    std::wstring tabTitle() const {return tab.size()==12?provider()+L"-"+tab:tab;}
+    std::wstring shortId() const {
+        auto id=session.substr(session.find(L':')+1);
+        return id.size()>8?id.substr(id.size()-8):id;
+    }
+};
+
+constexpr ULONG_PTR codexStatusMessage=0x41494D31;
+constexpr size_t codexStatusLimit=512;
+std::vector<CodexStatus> codexStatuses;
+enum CodexOption {ApprovalAlerts=1,AnswerAlerts=2,ErrorAlerts=4,InputAlerts=8,AlertSound=16};
+int codexOptions=ApprovalAlerts|AnswerAlerts|ErrorAlerts|InputAlerts;
+constexpr UINT markCodexRead=100,optionBase=110;
+constexpr UINT sessionBase=200;
+std::vector<std::wstring> menuSessions;
+
+bool readFocusedTab(const std::wstring& tab) {
+    if(tab.empty()) return false;
+    CodexStatus* found=nullptr;
+    for(auto& item:codexStatuses) {
+        if(item.tabTitle()!=tab || item.event==L"end") continue;
+        if(found) return false;
+        found=&item;
+    }
+    if(!found || !found->unread) return false;
+    found->unread=false;
+    return true;
+}
+
+int alertKind(const std::wstring& event) {
+    if(event==L"approval") return ApprovalAlerts;
+    if(event==L"input") return InputAlerts;
+    if(event==L"done") return AnswerAlerts;
+    if(event==L"error") return ErrorAlerts;
+    return 0;
+}
+const wchar_t* statusName(const std::wstring& event) {
+    if(event==L"approval") return L"승인 대기";
+    if(event==L"input") return L"입력 대기";
+    if(event==L"done") return L"답변 완료";
+    if(event==L"error") return L"모델 요청 오류";
+    if(event==L"interrupt") return L"중단됨";
+    return L"작업 중";
+}
+int unreadCount() {
+    return int(std::count_if(codexStatuses.begin(),codexStatuses.end(),
+        [](const CodexStatus& item){return item.unread;}));
+}
+
+bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
+    alert=nullptr;
+    if(data.dwData!=codexStatusMessage || !data.lpData || !data.cbData ||
+       data.cbData%sizeof(wchar_t) || data.cbData>codexStatusLimit*sizeof(wchar_t)) return false;
+    std::wstring_view input(static_cast<const wchar_t*>(data.lpData),data.cbData/sizeof(wchar_t));
+    std::wstring tab;
+    if(std::count(input.begin(),input.end(),L'\t')==5) {
+        auto end=input.rfind(L'\t');
+        tab=input.substr(end+1);
+        if(tab.size()!=12 && !(tab.size()==33 && (tab[0]==L'c' || tab[0]==L'u' || tab[0]==L'f'))) return false;
+        if(tab.find_first_not_of(L"0123456789abcdef",tab.size()==33?1:0)!=tab.npos) return false;
+        input=input.substr(0,end);
+    }
+    std::array<std::wstring,5> fields;
+    for(size_t i=0;i<fields.size();i++) {
+        auto end=input.find(L'\t');
+        if((end==input.npos)!=(i==fields.size()-1)) return false;
+        fields[i]=input.substr(0,end);
+        if(end!=input.npos) input.remove_prefix(end+1);
+    }
+    auto& [event,session,turn,project,stampText]=fields;
+    auto id=[](const std::wstring& value) {
+        return value.size()<=128 && value.find_first_not_of(
+            L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")==value.npos;
+    };
+    auto separator=session.find(L':');
+    if(separator!=session.npos) {
+        auto name=session.substr(0,separator);
+        if(name!=L"Claude" && name!=L"Antigravity" && name!=L"Copilot") return false;
+    }
+    auto rawSession=session.substr(separator+1);
+    if(rawSession.empty() || !id(rawSession) || !id(turn) || project.empty() || project.size()>80 ||
+       std::any_of(project.begin(),project.end(),[](wchar_t c){return c<32 || c==127;}) ||
+       stampText.empty() || stampText.size()>18 || stampText.find_first_not_of(L"0123456789")!=stampText.npos)
+        return false;
+    if(event!=L"submit" && event!=L"work" && event!=L"approval" && event!=L"input" && event!=L"done" &&
+       event!=L"error" && event!=L"interrupt" && event!=L"end") return false;
+    auto stamp=std::wcstoull(stampText.c_str(),nullptr,10);
+    auto prior=std::find_if(codexStatuses.begin(),codexStatuses.end(),
+        [&](const CodexStatus& status){return status.session==fields[1];});
+    bool repeated=false,unread=alertKind(event)!=0;
+    if(tab.size()==33 && tab[0]==L'f') {tab[0]=L'u';unread=false;}
+    if(prior!=codexStatuses.end()) {
+        if(stamp<=prior->stamp) return false;
+        if(event==L"submit" && !turn.empty() && turn==prior->turn) return false;
+        if(event!=L"submit" && event!=L"end" && !turn.empty() && !prior->turn.empty() && turn!=prior->turn)
+            return false;
+        if(event!=L"submit" && event!=L"end" &&
+           (prior->event==L"done" || prior->event==L"interrupt" || prior->event==L"end")) return false;
+        if(turn.empty()) turn=prior->turn;
+        repeated=prior->turn==turn && prior->event==event;
+        if(repeated) unread=prior->unread;
+        codexStatuses.erase(prior);
+    }
+    auto place=std::find_if(codexStatuses.begin(),codexStatuses.end(),
+        [stamp](const CodexStatus& status){return stamp>status.stamp;});
+    if(place==codexStatuses.end() && codexStatuses.size()>=64) return false;
+    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),std::move(event),stamp,unread,std::move(tab)});
+    if(codexStatuses.size()>64) codexStatuses.pop_back();
+    if(!repeated && (codexOptions&alertKind(inserted->event))) alert=&*inserted;
+    return true;
+}
+
+void appendCodexStatuses(HMENU menu) {
+    menuSessions.clear();
+    HMENU sessions=nullptr;
+    for(const auto& status:codexStatuses) {
+        if(status.event==L"end") continue;
+        if(!sessions) sessions=CreatePopupMenu();
+        if(!sessions) return;
+        std::wstring row=status.unread?L"● ":L"";
+        for(auto c:status.project) {row+=c;if(c==L'&') row+=c;}
+        row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+statusName(status.event);
+        AppendMenuW(sessions,MF_STRING|(status.tab.empty()?MF_GRAYED:0),sessionBase+menuSessions.size(),row.c_str());
+        menuSessions.push_back(status.session);
+    }
+    if(!sessions) return;
+    AppendMenuW(sessions,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(sessions,MF_STRING|(unreadCount()?MF_ENABLED:MF_GRAYED),markCodexRead,L"미확인 표시 모두 지우기");
+    auto options=CreatePopupMenu();
+    if(options) {
+        const wchar_t* labels[]={L"승인 대기",L"답변 완료",L"모델 요청 오류",L"입력 대기",L"알림 소리"};
+        for(int i=0;i<5;i++)
+            AppendMenuW(options,MF_STRING|((codexOptions&(1<<i))?MF_CHECKED:0),optionBase+i,labels[i]);
+        if(!AppendMenuW(sessions,MF_POPUP,UINT_PTR(options),L"Windows 알림")) DestroyMenu(options);
+    }
+    auto title=std::wstring(L"AI 작업 상태");
+    if(unreadCount()) title+=L" ("+std::to_wstring(unreadCount())+L")";
+    if(!AppendMenuW(menu,MF_POPUP,UINT_PTR(sessions),title.c_str())) DestroyMenu(sessions);
+}
+}
