@@ -12,21 +12,18 @@ using System.Web.Script.Serialization;
 static class Worker {
     [STAThread]
     static void Main(string[] args) {
-        if(args.Length==2 && args[0]=="--watch-tabs") {
-            WatchTabs(new IntPtr(long.Parse(args[1])));
+        if(args.Length==1 && args[0]=="--alert-registration") {
+            bool registered=Meter.Sources.Any(name=>AiLauncher.Status(name)==AiLauncher.Registration.Registered);
+            using(var output=Console.OpenStandardOutput()) output.WriteByte(registered?(byte)1:(byte)0);
             return;
         }
-        if(args.Length==1 && args[0]=="--connect-ai") {
-            AiLauncher.ConnectOnly();
+        if(args.Length==2 && args[0]=="--watch-tabs") {
+            WatchTabs(new IntPtr(long.Parse(args[1])));
             return;
         }
         if(args.Length==1 && args[0]=="--console-id") {
             using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)))
                 output.WriteLine(TerminalTab.ConsoleId());
-            return;
-        }
-        if(args.Length==1 && args[0]=="--ai-tab") {
-            AiLauncher.Open();
             return;
         }
         if(args.Length==2 && args[0]=="--select-tab") {

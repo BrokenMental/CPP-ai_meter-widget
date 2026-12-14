@@ -1,16 +1,13 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Web.Script.Serialization;
-using System.Windows.Forms;
 using Map = System.Collections.Generic.Dictionary<string,object>;
 
 static class CodexLauncher {
-    const string Title="AI Meter · Codex 작업 알림";
     const string InputMatcher="^request_user_input$";
     static readonly string[] Events={"UserPromptSubmit","PreModelRequest","PermissionRequest","PostModelRequest",
         "Stop","Interrupt","SessionEnd","PreToolUse","PostToolUse"};
@@ -136,74 +133,11 @@ static class CodexLauncher {
 }
 
 static class AiLauncher {
-    const string Title="AI 터미널 열기";
     static readonly string Helper=typeof(AiLauncher).Assembly.Location;
     static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false,true);
     static readonly string[] Names={"Codex","Claude Code","Antigravity","GitHub Copilot"};
     static readonly string[] Programs={"codex","claude","agy","copilot"};
-    static readonly string[] Prefixes={"Codex","Claude","Antigravity","Copilot"};
-
-    const string WindowsTerminal="Windows Terminal";
-    const string PowerShell="Windows PowerShell (독립 창)";
-    const string CommandPrompt="명령 프롬프트 (CMD 독립 창)";
-    const string WezTerm="WezTerm (위젯 전용 창)";
-    static string TerminalPath(string kind) {
-        if(kind==WindowsTerminal)
-            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"Microsoft\WindowsApps\wt.exe");
-        if(kind==WezTerm) {
-            try {return Meter.Locate("wezterm");}
-            catch(InvalidDataException) {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),@"WezTerm\wezterm.exe");}
-        }
-        return Path.Combine(Environment.SystemDirectory,"conhost.exe");
-    }
-    const string ConnectTitle="AI 작업 알림 연결";
-    static int Choose(out string kind,bool connect=false) {
-        using(var dialog=new Form {Text=connect?ConnectTitle:Title,StartPosition=FormStartPosition.CenterScreen,TopMost=true,
-            FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,
-            AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(12)}) {
-            var panel=new FlowLayoutPanel {AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};
-            var hosts=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Width=260};
-            if(connect) {
-                panel.Controls.Add(new Label {AutoSize=true,Margin=new Padding(3,3,3,9),
-                    Text="한 번 연결하면 평소처럼 AI를 실행해도\n작업 알림을 받을 수 있습니다.\nWindows Terminal 탭을 구분할 때\n제목이 잠시 바뀔 수 있습니다."});
-            } else {
-                panel.Controls.Add(new Label {Text="실행 환경",AutoSize=true});
-                foreach(var host in new[]{WindowsTerminal,PowerShell,CommandPrompt,WezTerm})
-                    if(File.Exists(TerminalPath(host))) hosts.Items.Add(host);
-                if(hosts.Items.Count==0) throw new FileNotFoundException("지원되는 터미널을 찾지 못했습니다.");
-                panel.Controls.Add(hosts);
-                var hint=new Label {AutoSize=true,Margin=new Padding(3,3,3,9)};
-                hosts.SelectedIndexChanged+=delegate {
-                    string value=(string)hosts.SelectedItem;
-                    hint.Text=value==WezTerm?"전용 설정으로 새 창을 엽니다.\n해당 탭으로 돌아오면 미확인 표시가 사라집니다.":
-                        value==WindowsTerminal?"위젯에서 연 탭으로 돌아오면\n미확인 표시가 사라집니다.":
-                        "작업마다 독립 창을 엽니다.\n해당 창으로 돌아오면 미확인 표시가 사라집니다.";
-                };
-                hosts.SelectedIndex=0;
-                panel.Controls.Add(hint);
-            }
-            panel.Controls.Add(new Label {
-                AutoSize=true,Margin=new Padding(3,3,3,9),
-                Text="IDE 창으로 전환해도 표시는 남습니다."
-            });
-            int selected=-1;
-            for(int i=0;i<Names.Length;i++) {
-                int index=i;
-                var button=new Button {Text=Names[i],Width=260,Height=38,UseVisualStyleBackColor=true};
-                try {Meter.Locate(Programs[i]);}
-                catch(InvalidDataException) {button.Enabled=false;button.Text+="   ·   CLI 설치 필요";}
-                button.Click+=delegate {selected=index;dialog.Close();};
-                panel.Controls.Add(button);
-            }
-            dialog.Controls.Add(panel);
-            dialog.ShowDialog();
-            kind=connect?null:(string)hosts.SelectedItem;
-            if(connect) hosts.Dispose();
-            return selected;
-        }
-    }
-
     static string HookCommand(string flag) {
         return "$ProgressPreference = 'SilentlyContinue'; [Console]::InputEncoding = [Text.UTF8Encoding]::new($false); "+
             "$OutputEncoding = [Console]::InputEncoding; [Console]::In.ReadToEnd() | & "+CodexLauncher.Quote(Helper)+" "+flag+" | Out-Null";
@@ -218,14 +152,6 @@ static class AiLauncher {
             hooks[name]=new[]{new {hooks=new[]{command}}};
         }
         return hooks;
-    }
-    static string ClaudeSettings() {
-        var hooks=ClaudeHooks();
-        if(InstallHooks("Claude Code",ClaudePath(),delegate {return false;})) return "";
-        string path=Path.Combine(Meter.Home,"claude-terminal.json");
-        Directory.CreateDirectory(Meter.Home);
-        Save(path,Json.Serialize(new {hooks}),File.Exists(path)?File.ReadAllText(path,Utf8):null);
-        return path;
     }
     static object[] CopilotEvent(string flag) {
         return new object[]{new {type="command",exec=Helper,args=new[]{flag},timeoutSec=4}};
@@ -290,52 +216,6 @@ static class AiLauncher {
         Save(path,updated,original);
         return true;
     }
-    static bool Approve(string message) {
-        return MessageBox.Show(message,Title,MessageBoxButtons.YesNo,MessageBoxIcon.Question,
-            MessageBoxDefaultButton.Button2)==DialogResult.Yes;
-    }
-    static string WezConfig() {
-        string path=Path.Combine(Meter.Home,"terminal.lua");
-        Directory.CreateDirectory(Meter.Home);
-        const string config=@"local wezterm = require 'wezterm'
-wezterm.on('format-window-title', function(tab, pane)
-  return pane.user_vars.AIMETER or pane.title
-end)
-return {}
-";
-        Save(path,config,File.Exists(path)?File.ReadAllText(path,Utf8):null);
-        return path;
-    }
-    static void StartTab(string kind,string program,string folder,string prefix,string settings) {
-        string options=prefix=="Codex"?" --no-daemon":"";
-        if(prefix=="Claude" && settings!="" && kind!=CommandPrompt) options=" --settings "+CodexLauncher.Quote(settings);
-        string tab=Guid.NewGuid().ToString("N").Substring(0,12);
-        string title=prefix+"-"+tab;
-        string launch="$env:AIMETER_TAB = "+CodexLauncher.Quote(tab)+"\r\n";
-        string args="";
-        if(kind==WindowsTerminal) args="-w 0 new-tab -d . --title "+title+" --suppressApplicationTitle ";
-        else if(kind==WezTerm) {
-            args="--config-file \""+WezConfig()+"\" start --always-new-process --cwd . -- ";
-            string value=Convert.ToBase64String(Encoding.UTF8.GetBytes(title));
-            launch+="[Console]::Write(([char]27).ToString()+']1337;SetUserVar=AIMETER="+value+"'+[char]7)\r\n";
-        } else {
-            launch="$env:AIMETER_TAB = & "+CodexLauncher.Quote(Helper)+" --console-id | Select-Object -First 1\r\n";
-        }
-        if(kind==CommandPrompt) {
-            // Expand paths once inside quotes, including paths containing CMD metacharacters.
-            launch+="$env:AIMETER_PROGRAM = "+CodexLauncher.Quote(program)+"\r\n";
-            if(prefix=="Claude" && settings!="") {
-                launch+="$env:AIMETER_SETTINGS = "+CodexLauncher.Quote(settings)+"\r\n";
-                options=" --settings \"%AIMETER_SETTINGS%\"";
-            }
-            launch+="& $env:ComSpec /d /v:off /s /c "+CodexLauncher.Quote("\"\"%AIMETER_PROGRAM%\""+options+"\"");
-        } else launch+="& "+CodexLauncher.Quote(program)+options;
-        args+="\""+Path.Combine(Environment.SystemDirectory,@"WindowsPowerShell\v1.0\powershell.exe")+"\" -NoProfile -EncodedCommand "+Encoded(launch);
-        using(var terminal=Process.Start(new ProcessStartInfo(TerminalPath(kind),args){UseShellExecute=false,WorkingDirectory=folder})) {
-            if(terminal.WaitForExit(400) && terminal.ExitCode!=0) throw new IOException("터미널을 열지 못했습니다.");
-        }
-    }
-
     static string ClaudePath() {
         var home=Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
         if(String.IsNullOrWhiteSpace(home)) home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".claude");
@@ -367,35 +247,29 @@ return {}
             return registered?Registration.Registered:Registration.Available;
         } catch(Exception) {return Registration.Check;}
     }
-    public static void ConnectOnly(string name=null) {
-        try {
-            string ignored;
-            int selected=name==null?Choose(out ignored,true):Array.IndexOf(Names,name);
-            if(selected>=0 && Connect(selected,Approve))
-                MessageBox.Show(Names[selected]+" 작업 알림이 연결되었습니다.\n다음부터 평소처럼 AI를 실행하세요.",ConnectTitle);
-        } catch(Exception ex) {
-            MessageBox.Show("작업 알림을 연결할 수 없습니다.\n"+(ex is IOException || ex is InvalidDataException?
-                ex.Message:"개인 설정 파일 형식과 쓰기 권한을 확인하세요."),ConnectTitle,MessageBoxButtons.OK,MessageBoxIcon.Warning);
-        }
-    }
-    public static bool Open() {
-        try {
-            string kind;
-            int selected=Choose(out kind);
-            if(selected<0) return false;
-            string program=Meter.Locate(Programs[selected]);
-            using(var picker=new FolderBrowserDialog {Description=Names[selected]+"에서 작업할 프로젝트 폴더를 선택하세요.",ShowNewFolderButton=false}) {
-                if(picker.ShowDialog()!=DialogResult.OK) return false;
-                string settings="";
-                if(Programs[selected]=="claude") settings=ClaudeSettings();
-                else if(!Connect(selected,Approve)) return false;
-                StartTab(kind,program,picker.SelectedPath,Prefixes[selected],settings);
-                return true;
+    internal static bool Supports(string name) {return Array.IndexOf(Names,name)>=0;}
+
+    // A first pass can only inspect. A second pass accepts only the reviewed change.
+    internal sealed class Request {
+        internal readonly string Name;
+        internal string Details,Error;
+        internal Request(string name) {Name=name;}
+        internal void Run(bool apply) {
+            try {
+                int index=Array.IndexOf(Names,Name);
+                if(index<0) throw new InvalidDataException("작업 알림을 지원하지 않습니다.");
+                try {Meter.Locate(Programs[index]);}
+                catch(InvalidDataException) {Error=Name+" CLI 설치와 실행 경로를 확인하세요.";return;}
+                bool ok=Connect(index,delegate(string message) {
+                    if(!apply) {Details=message;return false;}
+                    return Details!=null && Details==message;
+                });
+                if(apply && !ok) Error="검토한 설정이 바뀌었습니다. 다시 연결하세요.";
+                if(ok) Details=null;
+            } catch(Exception ex) {
+                Error=ex is InvalidDataException || ex is IOException ? ex.Message :
+                    "CLI 버전과 개인 설정 파일의 형식 및 쓰기 권한을 확인하세요.";
             }
-        } catch(Exception ex) {
-            string reason=ex is IOException || ex is InvalidDataException?ex.Message:"CLI 버전과 설정 파일 형식 및 쓰기 권한을 확인하세요.";
-            MessageBox.Show("AI 터미널을 열 수 없습니다.\n"+reason,Title,MessageBoxButtons.OK,MessageBoxIcon.Warning);
-            return false;
         }
     }
 }

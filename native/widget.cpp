@@ -3,6 +3,7 @@
 #define _UNICODE
 #include <windows.h>
 #include <windowsx.h>
+#include <mmsystem.h>
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -20,12 +21,12 @@
 #include "codex_status.h"
 
 namespace {
-constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3;
+constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3,ConnectRequested=WM_APP+4,SoundChanged=WM_APP+5;
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
-enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole};
-enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, OpenCodexTab, ConnectAi};
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer};
+enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8};
 struct Palette {
     COLORREF background,card,muted,text,strong,accent,warning,critical,rail,button,group,error;
 };
@@ -51,7 +52,8 @@ void applyTheme(Theme choice) {
 }
 const Palette& colors() {return light?lightPalette:darkPalette;}
 constexpr int ringRadius=40;
-int header=24,footer=38;
+constexpr int taskHeight=34,controlHeight=38;
+int header=24,footer=controlHeight+taskHeight;
 bool compactMini=false;
 HWND win,tip;
 NOTIFYICONDATAW tray{};
@@ -69,13 +71,22 @@ View view=Full;
 View beforePass=Full;
 int firstRing=0,ringLimit=0,wheelDelta=0;
 bool used=false,sliding=false,testing=false;
+constexpr int untilRead=-1;
+int widgetPulse=untilRead,trayPulse=untilRead;
+bool readPulseOption(const wstring& line) {
+    for(int value:{0,5,10,30,untilRead}) {
+        if(line==L"widgetPulse="+to_wstring(value)) {widgetPulse=value;return true;}
+        if(line==L"trayPulse="+to_wstring(value)) {trayPulse=value;return true;}
+    }
+    return false;
+}
 int startX=INT_MIN,startY=INT_MIN;
 double weight=0,from=0;
 ULONGLONG motionStart=0;
 bool moving=false;
 PauseState schedule;
 // Keep larger output buffers limited to short-lived usage queries.
-Child worker{128*1024},dialog;
+Child worker{128*1024},dialog,registration;
 std::array<Source,7> sources={Source(L"Codex"),Source(L"Antigravity"),Source(L"Claude Code"),
                              Source(L"OpenRouter"),Source(L"DeepSeek"),Source(L"Custom"),Source(L"GitHub Copilot")};
 std::array<size_t,7> order={0,1,2,3,4,5,6};
@@ -222,6 +233,7 @@ void loadConfig() {
         if(line==L"mini") view=Mini;
         if(line==L"simple") view=Simple;
         if(line==L"used") used=true;
+        if(readPulseOption(line)) continue;
         if(line.find(L"codexAlerts=")==0) {
             auto value=line.substr(12);
             if(!value.empty() && value.size()<=2 && value.find_first_not_of(L"0123456789")==wstring::npos &&
@@ -285,6 +297,7 @@ bool writeConfig() {
     if(savedView==Simple) fputs("simple\r\n",file);
     if(used) fputs("used\r\n",file);
     fprintf(file,"codexAlerts=%d\r\n",codexOptions);
+    fprintf(file,"widgetPulse=%d\r\ntrayPulse=%d\r\n",widgetPulse,trayPulse);
     bool ok=!ferror(file);
     std::optional<std::string> replacement,currentBytes;
     if(fclose(file)==0 && ok && readBytes(temp,replacement) && replacement && readBytes(config,currentBytes)) {
@@ -401,10 +414,17 @@ int contentHeight() {
 bool clickThrough() {
     return (GetWindowLongPtrW(win,GWL_EXSTYLE)&WS_EX_TRANSPARENT)!=0;
 }
+int footerHeight() {
+    if(compactMini) return featuredTask()?7+taskHeight:7;
+    return controlHeight+taskHeight;
+}
+bool onTaskRow(int y) {
+    return !compactMini && y>=height-footer && y<height-controlHeight;
+}
 void layout(bool first=false) {
     compactMini=view==Mini && clickThrough();
     header=compactMini?0:24;
-    footer=compactMini?7:38;
+    footer=footerHeight();
     lines.clear();hits.clear();
     RECT old;
     GetWindowRect(win,&old);
@@ -416,7 +436,7 @@ void layout(bool first=false) {
     RECT area=info.rcWork;
     width=view==Full?316:view==Mini?260:240;
     int total=contentHeight();
-    viewHeight=min(total,unit((area.bottom-area.top)*72/100));
+    viewHeight=min(total,max(1,min(unit((area.bottom-area.top)*72/100),unit(area.bottom-area.top)-header-footer)));
     maxScroll=total-viewHeight;
     scroll=std::clamp(scroll,0,maxScroll);
     height=header+viewHeight+footer;
@@ -720,10 +740,181 @@ void spinRefresh() {
 }
 constexpr int scopeOffset=78,viewOffset=54,menuOffset=30;
 constexpr int metricStart=106;
+// Tray dots use a copy of the small icon. The class icon is shared and never modified.
+enum class Signal {None,Connected,Done,Waiting,Error};
+bool alertsConnected=false;
+constexpr int fullIntensity=16;
+int widgetLevel=0,trayLevel=0;
+bool pulseTimerArmed=false,animateAlerts=true;
+std::optional<ULONGLONG> connectedAt;
+COLORREF blend(COLORREF from,COLORREF to,int level) {
+    auto mix=[level](int a,int b){return a+(b-a)*level/fullIntensity;};
+    return RGB(mix(GetRValue(from),GetRValue(to)),mix(GetGValue(from),GetGValue(to)),mix(GetBValue(from),GetBValue(to)));
+}
+struct PulseFrame {
+    int level=0;
+    UINT next=0;
+};
+PulseFrame pulseFrame(int seconds,ULONGLONG elapsed) {
+    if(seconds==0 || (seconds>0 && elapsed>=ULONGLONG(seconds)*1000)) return {};
+    if(elapsed<5000) return {elapsed%1000<500?fullIntensity:0,UINT(500-elapsed%500)};
+    // One gentle cycle every four seconds. Timer delays never extend a selected duration.
+    auto phase=(elapsed-5000)%4000;
+    int level=int(std::round(8+8*std::cos(phase*0.0015707963267948966)));
+    return {level,UINT(125-phase%125)};
+}
+Signal currentSignal() {
+    auto task=featuredTask();
+    if(!task || !task->unread) return alertsConnected?Signal::Connected:Signal::None;
+    if(task->event==L"done") return Signal::Done;
+    return task->event==L"error"?Signal::Error:Signal::Waiting;
+}
+COLORREF signalColor(Signal signal) {
+    switch(signal) {
+    case Signal::Connected:return RGB(54,225,144);
+    case Signal::Done:return RGB(74,203,255);
+    case Signal::Waiting:return RGB(255,184,54);
+    case Signal::Error:return RGB(255,100,114);
+    default:return colors().muted;
+    }
+}
+HICON markedIcon(HICON icon,COLORREF dot) {
+    ICONINFO info{};
+    if(!GetIconInfo(icon,&info)) return nullptr;
+    BITMAP bitmap{};
+    HICON result=nullptr;
+    if(GetObjectW(info.hbmColor,sizeof(bitmap),&bitmap)) {
+        int w=bitmap.bmWidth,h=bitmap.bmHeight;
+        BITMAPINFO fmt{};
+        fmt.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB,0,0,0,0,0};
+        std::vector<DWORD> pixels(w*h);
+        auto dc=GetDC(nullptr);
+        if(GetDIBits(dc,info.hbmColor,0,h,pixels.data(),&fmt,DIB_RGB_COLORS)==h) {
+            int radius=max(3,w/5),edge=radius+max(1,w/16);
+            DWORD fill=0xff000000u|(GetRValue(dot)<<16)|(GetGValue(dot)<<8)|GetBValue(dot);
+            for(int y=0;y<h;y++) for(int x=0;x<w;x++) {
+                int dx=x-(w-edge),dy=y-(h-edge),d=dx*dx+dy*dy;
+                if(d<=edge*edge) pixels[y*w+x]=d<=radius*radius?fill:0xff181524u;
+            }
+            if(SetDIBits(dc,info.hbmColor,0,h,pixels.data(),&fmt,DIB_RGB_COLORS)==h)
+                result=CreateIconIndirect(&info);
+        }
+        ReleaseDC(nullptr,dc);
+    }
+    if(info.hbmColor) DeleteObject(info.hbmColor);
+    if(info.hbmMask) DeleteObject(info.hbmMask);
+    return result;
+}
+HICON plainIcon=nullptr;
+Signal lastSignal=Signal::None;
+int lastTrayLevel=-1;
+std::array<HICON,fullIntensity+1> trayFrames{};
+void releaseTrayFrames() {
+    for(auto& icon:trayFrames) {
+        if(icon) DestroyIcon(icon);
+        icon=nullptr;
+    }
+}
+void syncIndicator() {
+    if(!tray.hWnd) return;
+    auto signal=currentSignal();
+    int count=unreadCount();
+    wstring title=L"AI Meter Widget";
+    if(count) title+=L" · AI 미확인 "+to_wstring(count)+L"건";
+    else if(alertsConnected) title+=L" · 작업 알림 연결됨";
+    if(signal==lastSignal && trayLevel==lastTrayLevel && title==tray.szTip) return;
+    bool changed=signal!=lastSignal || title!=tray.szTip;
+    if(signal!=lastSignal) releaseTrayFrames();
+    tray.hIcon=plainIcon;
+    if(signal!=Signal::None) {
+        auto& icon=trayFrames[trayLevel];
+        if(!icon) icon=markedIcon(plainIcon,blend(signalColor(signal),RGB(255,255,255),trayLevel));
+        if(icon) tray.hIcon=icon;
+    }
+    wcscpy(tray.szTip,title.c_str());
+    auto change=tray;
+    change.uFlags=NIF_ICON|(changed?NIF_TIP:0);
+    Shell_NotifyIconW(NIM_MODIFY,&change);
+    lastSignal=signal;
+    lastTrayLevel=trayLevel;
+    if(changed && !schedule.hidden) invalidate();
+}
+void refreshPulse() {
+    const auto now=GetTickCount64();
+    auto task=featuredTask();
+    bool unread=task && task->unread;
+    if(unread || !alertsConnected || (connectedAt && now-*connectedAt>=5000)) connectedAt.reset();
+    PulseFrame widgetFrame,trayFrame;
+    if(animateAlerts && !schedule.locked && !schedule.suspended &&
+            (unread?(codexOptions&alertKind(task->event))!=0:connectedAt.has_value())) {
+        auto elapsed=now-(unread?task->received:*connectedAt);
+        // A registration confirmation has no read action. Always end it after five seconds.
+        auto frame=[&](int seconds) {return pulseFrame(unread || !seconds?seconds:5,elapsed);};
+        if(!schedule.hidden) widgetFrame=frame(widgetPulse);
+        trayFrame=frame(trayPulse);
+    }
+    if(widgetLevel!=widgetFrame.level) {
+        widgetLevel=widgetFrame.level;
+        if(win && !schedule.hidden) {
+            RECT row{0,px(height-footer),px(width),px(height-footer+taskHeight)};
+            InvalidateRect(win,&row,FALSE);
+        }
+    }
+    trayLevel=trayFrame.level;
+    syncIndicator();
+    UINT delay=widgetFrame.next?widgetFrame.next:trayFrame.next;
+    if(trayFrame.next) delay=min(delay,trayFrame.next);
+    if(delay && win) pulseTimerArmed=SetTimer(win,PulseTimer,delay,nullptr)!=0;
+    else if(pulseTimerArmed) {KillTimer(win,PulseTimer);pulseTimerArmed=false;}
+}
+void checkAlertMotion() {
+    BOOL enabled=TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&enabled,0);
+    animateAlerts=enabled!=FALSE;
+    refreshPulse();
+}
+void reportRegistration(bool connected,bool flash) {
+    alertsConnected=connected;
+    if(flash && connected && !unreadCount()) connectedAt=GetTickCount64();
+    refreshPulse();
+}
+void probeRegistration() {
+    if(!testing && !registration.process) registration.start(helper,L"--alert-registration");
+}
+
+// A short two-note PCM chime independent of shell notification banners.
+const std::vector<BYTE>& alertWave() {
+    static const auto wave=[] {
+        constexpr DWORD rate=22050,samples=rate*4/10,bytes=samples*2;
+        std::vector<BYTE> data(44+bytes);
+        auto put=[&](int offset,DWORD value,int length=4) {
+            for(int i=0;i<length;i++) data[offset+i]=BYTE(value>>(i*8));
+        };
+        memcpy(data.data(),"RIFF",4);put(4,36+bytes);
+        memcpy(data.data()+8,"WAVEfmt ",8);put(16,16);put(20,1,2);put(22,1,2);
+        put(24,rate);put(28,rate*2);put(32,2,2);put(34,16,2);
+        memcpy(data.data()+36,"data",4);put(40,bytes);
+        for(DWORD i=0;i<samples;i++) {
+            double t=double(i)/rate;
+            auto note=[](double time,double hz) {
+                if(time<=0) return 0.;
+                return std::sin(6.283185307*hz*time)*min(1.,time*100)*std::exp(-time*13);
+            };
+            int value=int(9600*(note(t,660)+note(t-0.115,880))*min(1.,(0.4-t)*100));
+            put(44+int(i)*2,DWORD(value),2);
+        }
+        return data;
+    }();
+    return wave;
+}
+bool audible(const CodexStatus* alert) {
+    return alert && alert->unread && !schedule.locked && !schedule.suspended &&
+        (codexOptions&AlertSound) && (codexOptions&alertKind(alert->event));
+}
 void paintHeader() {
     constexpr int top=0,button=24;
     label(L"AI Meter Widget",12,top,94,button,6,colors().muted);
-    if(unreadCount()) box(3,9,6,6,light?RGB(177,84,0):RGB(255,176,83),3);
+    if(unreadCount()) box(3,9,6,6,signalColor(currentSignal()),3);
     auto metricColor=visibleSource()!=noSource?colors().text:colors().muted;
     label(used?L"사용률":L"잔여율",metricStart+4,top+2,34,button-2,11,metricColor);
     label(L"⇄",metricStart+36,top,16,button,9,metricColor);
@@ -736,6 +927,44 @@ void paintHeader() {
     }
     label(view==Simple?L"↗":view==Mini?L"◎":L"↙",width-viewOffset,top,button,button,10,colors().text,DT_CENTER);
     label(L"⋯",width-menuOffset,top,button,button,9,colors().text,DT_CENTER);
+}
+wstring taskHint() {
+    auto item=featuredTask();
+    if(!item) return L"연결 전에 열어 둔 AI 세션은 작업을 마친 뒤 종료하고 다시 시작하세요.\n클릭하여 Windows 알림 설정 보기";
+    return item->displayName()+L" · "+item->project+L" · "+item->shortId()+L" · "+statusName(item->event)+
+        L"\n클릭하여 전체 작업과 Windows 알림 설정 보기";
+}
+void paintTaskRow() {
+    auto item=featuredTask();
+    if(compactMini && !item) return;
+    int y=height-footer+5;
+    auto count=unreadCount();
+    auto tone=!item?colors().muted:item->event==L"error"?colors().critical:
+        item->event==L"done"?(light?RGB(10,111,82):RGB(114,219,179)):
+        item->event==L"input" || item->event==L"approval"?colors().warning:colors().text;
+    auto signal=currentSignal();
+    int level=signal==Signal::None?0:widgetLevel;
+    auto background=blend(colors().card,signalColor(signal),level);
+    bool highlight=level>0;
+    int luminance=GetRValue(background)*3+GetGValue(background)*6+GetBValue(background);
+    auto ink=highlight?(luminance>1380?RGB(12,15,26):RGB(255,255,255)):colors().text;
+    if(highlight) tone=ink;
+    box(10,y,width-20,28,background,9);
+    int left=20,right=width-(compactMini?20:36);
+    if(count) {
+        box(left-2,y+5,22,18,signalColor(signal),7);
+        label(to_wstring(count).c_str(),left-2,y+5,22,18,2,RGB(20,23,38),DT_CENTER);
+        left+=26;
+    } else if(alertsConnected) {
+        box(left,y+10,8,8,highlight?ink:signalColor(Signal::Connected),4);
+        left+=14;
+    }
+    auto name=item?item->displayName()+L" · "+item->project: L"AI 작업 상태";
+    auto state=item?statusName(item->event):alertsConnected?L"알림 연결됨":L"수신 내역 없음";
+    int space=(!item || item->event==L"error")?84:58;
+    label(name.c_str(),left,y,right-space-left-4,28,2,ink);
+    label(state,right-space,y,space,28,8,tone,DT_RIGHT);
+    if(!compactMini) label(L"›",width-33,y,20,27,7,highlight?ink:colors().muted,DT_CENTER);
 }
 void paintControls(time_t now) {
     paintHeader();
@@ -759,6 +988,7 @@ void paintContents() {
     lines.clear();hits.clear();
     box(0,0,width,height,colors().background);
     auto now=time(nullptr);
+    paintTaskRow();
     if(!compactMini) paintControls(now);
     if(view==Simple) {paintSimple();return;}
     int saved=SaveDC(buffer.dc);
@@ -1182,6 +1412,7 @@ void beginPoll(bool force) {
     if(pending) nextSource();else armPoll();
 }
 void pauseOrResume() {
+    refreshPulse();
     updateWatches();
     syncRefresh();
     if(schedule.paused()) {
@@ -1195,6 +1426,13 @@ void pauseOrResume() {
 }
 void setPassThrough(bool enabled);
 void settingsChanged(const wstring& command) {
+    if(readPulseOption(command)) {refreshPulse();deferSave();return;}
+    if(command==L"alerts=connected") {reportRegistration(true,true);return;}
+    if(command==L"sound=on" || command==L"sound=off") {
+        if(command==L"sound=on") codexOptions|=AlertSound;
+        else codexOptions&=~AlertSound;
+        deferSave();return;
+    }
     if(command==L"pass=on" || command==L"pass=off") {
         setPassThrough(command==L"pass=on");
         return;
@@ -1313,7 +1551,7 @@ void readSettings() {
     if(!dialog.process) return;
     bool done=dialog.collect();
     applySettingsBatch();
-    if(done) {flushSave();dialog.close();EnableWindow(win,TRUE);}
+    if(done) {flushSave();dialog.close();EnableWindow(win,TRUE);probeRegistration();}
 }
 HWND settingsWindow() {
     if(!dialog.process) return nullptr;
@@ -1322,13 +1560,18 @@ HWND settingsWindow() {
     if(popup && popup!=win) GetWindowThreadProcessId(popup,&pid);
     return pid && pid==GetProcessId(dialog.process)?popup:nullptr;
 }
-void openSettings() {
+void openSettings(bool connect=false) {
     if(dialog.process) {
-        if(auto window=settingsWindow()) SetForegroundWindow(window);
+        if(auto window=settingsWindow()) {
+            SetForegroundWindow(window);
+            if(connect) PostMessageW(window,ConnectRequested,0,0);
+        }
         return;
     }
     auto args=L"--settings "+to_wstring(GetCurrentProcessId())+L" "+to_wstring(INT_PTR(win))+L" --native";
+    if(connect) args+=L" --connect-ai";
     args+=L" transparency="+to_wstring(transparency);
+    args+=L" widgetPulse="+to_wstring(widgetPulse)+L" trayPulse="+to_wstring(trayPulse);
     if(theme==Theme::Light) args+=L" --light";
     if(theme==Theme::System) args+=L" --system-theme";
     if(used) args+=L" used";
@@ -1370,20 +1613,19 @@ HMENU widgetMenu(bool fromTray) {
         AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
     }
     AppendMenuW(menu,MF_STRING,ConnectAi,L"AI 작업 알림 연결");
-    AppendMenuW(menu,MF_STRING,OpenCodexTab,L"AI 터미널 열기");
     appendCodexStatuses(menu);
     if(schedule.hidden) AppendMenuW(menu,MF_STRING,ShowWidget,L"위젯 표시");
     else AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
     return menu;
 }
-void popup(bool fromTray=false) {
+void popup(bool fromTray=false,bool tasks=false) {
     if(activeMenu || (!fromTray && !IsWindowEnabled(win))) return;
     // The modal settings window normally disables its owner. The tray menu
     // needs an enabled owner for foreground activation and keyboard input.
     bool modal=fromTray && !IsWindowEnabled(win);
     if(modal) EnableWindow(win,TRUE);
-    auto menu=widgetMenu(fromTray);
+    auto menu=tasks?taskMenu():widgetMenu(fromTray);
     POINT pt;GetCursorPos(&pt);
     SetForegroundWindow(win);
     activeMenu=menu;
@@ -1398,6 +1640,7 @@ void popup(bool fromTray=false) {
     if(chosen) SendMessageW(win,WM_COMMAND,chosen,0);
 }
 wstring hint(int x,int y) {
+    if(onTaskRow(y)) return taskHint();
     if(y<header) {
         if(x>=width-menuOffset) return L"메뉴";
         if(x>=width-viewOffset) return view==Simple?L"기본 보기":view==Mini?L"심플 보기":L"미니 보기";
@@ -1438,7 +1681,7 @@ void syncRefresh() {
         SetTimer(win,Cooldown,UINT((refreshReady-now-1)%1000+1),nullptr);
     POINT p;
     if(tip && GetCursorPos(&p) && WindowFromPoint(p)==win && ScreenToClient(win,&p)
-            && unit(p.x)>=width-42 && unit(p.y)>=height-footer) {
+            && unit(p.x)>=width-42 && unit(p.y)>=height-controlHeight) {
         updateTip(refreshStatus());
         SetCursor(LoadCursorW(nullptr,canRefresh()?IDC_HAND:IDC_ARROW));
     }
@@ -1460,7 +1703,7 @@ void mouseMove(int x,int y) {
         if(h.provider>=0) SetCursor(LoadCursorW(nullptr,IDC_HAND));
         break;
     }
-    if((y>=header && y<height-footer && arrow(x)) ||
+    if(onTaskRow(y) || (y>=header && y<height-footer && arrow(x)) ||
         (y<header && (x>=width-scopeOffset || (x>=metricStart && x<metricStart+56 && visibleSource()!=noSource))) ||
         (y>=height-footer && ((x>=width-42 && canRefresh()) || onSlider(x,y))))
         SetCursor(LoadCursorW(nullptr,IDC_HAND));
@@ -1506,6 +1749,7 @@ void click(int x,int y,bool twice) {
     if(y>=height-footer && now<navUntil && abs(x-navX)<=GetSystemMetrics(SM_CXDOUBLECLK)
        && abs(y-navY)<=GetSystemMetrics(SM_CYDOUBLECLK)) return;
     navUntil=0;
+    if(onTaskRow(y)) {popup(false,true);return;}
     if(y<header) {
         if(x>=width-menuOffset) popup();
         else if(x>=width-viewOffset) toggle();
@@ -1642,17 +1886,10 @@ void updateCodexAlerts(const CodexStatus* alert) {
     }
     watchTerminalFocus(std::any_of(codexStatuses.begin(),codexStatuses.end(),
         [](const CodexStatus& item){return item.unread && !item.tab.empty();}));
-    int count=unreadCount();
-    auto title=wstring(L"AI Meter Widget");
-    if(count) title+=L" · AI 미확인 "+to_wstring(count)+L"건";
-    if(title!=tray.szTip) {
-        wcscpy(tray.szTip,title.c_str());
-        auto tipUpdate=tray;
-        tipUpdate.uFlags=NIF_TIP;
-        Shell_NotifyIconW(NIM_MODIFY,&tipUpdate);
-        invalidate();
-    }
+    refreshPulse();
     if(testing || !alert || !alert->unread || schedule.locked || schedule.suspended) return;
+    if(audible(alert))
+        PlaySoundW(reinterpret_cast<LPCWSTR>(alertWave().data()),nullptr,SND_ASYNC|SND_MEMORY|SND_NODEFAULT);
     // The tray callback carries no notification ID. Keep one click target per balloon.
     if(!balloonSession.empty() && GetTickCount64()-balloonStarted<30000) return;
     QUERY_USER_NOTIFICATION_STATE state;
@@ -1660,7 +1897,7 @@ void updateCodexAlerts(const CodexStatus* alert) {
     auto notice=tray;
     notice.uFlags=NIF_INFO|NIF_REALTIME;
     notice.dwInfoFlags=NIIF_INFO|NIIF_RESPECT_QUIET_TIME;
-    if(!(codexOptions&AlertSound)) notice.dwInfoFlags|=NIIF_NOSOUND;
+    notice.dwInfoFlags|=NIIF_NOSOUND;
     auto caption=alert->displayName()+L" · "+statusName(alert->event);
     wcscpy(notice.szInfoTitle,caption.c_str());
     auto id=alert->shortId();
@@ -1675,6 +1912,7 @@ void updateCodexAlerts(const CodexStatus* alert) {
 LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     if(message==taskbarCreated && taskbarCreated) {Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
     switch(message) {
+    case SoundChanged:return (codexOptions&AlertSound)!=0;
     case checkTerminalFocus:
         updateCodexAlerts(nullptr);
         return 0;
@@ -1691,11 +1929,15 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         const CodexStatus* alert=nullptr;
         if(!lp || !receiveCodexStatus(*reinterpret_cast<const COPYDATASTRUCT*>(lp),alert)) return FALSE;
+        // The visible task can change without a change in the unread count.
+        if(compactMini && footer!=footerHeight()) layout();
+        else if(win) invalidate();
         updateCodexAlerts(alert);
         return TRUE;
     }
     case WM_SETTINGCHANGE:
     case WM_THEMECHANGED:
+        checkAlertMotion();
         if(theme==Theme::System) {
             applyTheme(theme);
             InvalidateRect(hwnd,nullptr,FALSE);
@@ -1706,10 +1948,18 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         PAINTSTRUCT ps;
         auto dc=BeginPaint(hwnd,&ps);
         if(width && height) {
-            buffer.init(dc);
-            paintAll();
-            BitBlt(dc,0,0,buffer.w,buffer.h,buffer.dc,0,0,SRCCOPY);
-            armClock();
+            // A long-running alert must not rearm the countdown clock on every frame.
+            int top=px(height-footer),bottom=px(height-footer+taskHeight);
+            if(buffer.dc && buffer.w==px(width) && buffer.h==px(height) &&
+               (!compactMini || footer>taskHeight) && ps.rcPaint.top>=top && ps.rcPaint.bottom<=bottom) {
+                paintTaskRow();
+                BitBlt(dc,0,top,buffer.w,bottom-top,buffer.dc,0,top,SRCCOPY);
+            } else {
+                buffer.init(dc);
+                paintAll();
+                BitBlt(dc,0,0,buffer.w,buffer.h,buffer.dc,0,0,SRCCOPY);
+                armClock();
+            }
         }
         EndPaint(hwnd,&ps);
         return 0;
@@ -1728,6 +1978,10 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
+        if(wp==PulseTimer) {
+            refreshPulse();
+            return 0;
+        }
         if(wp==CheckConsole) {updateCodexAlerts(nullptr);return 0;}
         if(wp==ReadSettings) readSettings();
         if(wp==SaveConfig) flushSave();
@@ -1790,18 +2044,15 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         if(LOWORD(wp)>=optionBase && LOWORD(wp)<optionBase+5) {
             codexOptions^=1<<(LOWORD(wp)-optionBase);
+            refreshPulse();
+            if(LOWORD(wp)==optionBase+4)
+                if(auto window=settingsWindow()) PostMessageW(window,SoundChanged,0,0);
             save();
             return 0;
         }
         switch(LOWORD(wp)) {
         case Settings:openSettings();break;
-        case ConnectAi:
-        case OpenCodexTab: {
-            Child launcher;
-            if(launcher.start(helper,LOWORD(wp)==ConnectAi?L"--connect-ai":L"--ai-tab")) AllowSetForegroundWindow(GetProcessId(launcher.process));
-            else MessageBoxW(win,L"AiMeterWidget.Forms.exe 파일을 확인하세요.",L"AI Meter Widget",MB_ICONWARNING);
-            break;
-        }
+        case ConnectAi:openSettings(true);break;
         case Refresh:beginPoll();break;
         case Hide:hide();break;
         case ShowWidget:restore();break;
@@ -1868,6 +2119,9 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         flushSave();
         WTSUnRegisterSessionNotification(hwnd);
         Shell_NotifyIconW(NIM_DELETE,&tray);
+        releaseTrayFrames();
+        tray.hIcon=plainIcon;
+        PlaySoundW(nullptr,nullptr,0);
         PostQuitMessage(0);
         return 0;
     }
@@ -1899,7 +2153,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     SetProcessDPIAware();
     auto dc=GetDC(nullptr);dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(nullptr,dc);
     load();
-    if(testing) sample();
+    if(testing) {sample();widgetPulse=trayPulse=untilRead;}
     for(auto& plan:plans) plan.lastActivity=time(nullptr);
     makeFonts();
     WNDCLASSEXW cls{};
@@ -1923,7 +2177,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     SendMessageW(tip,TTM_SETMAXTIPWIDTH,0,px(350));
     tray.cbSize=sizeof(tray);tray.hWnd=win;tray.uID=1;
     tray.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP;tray.uCallbackMessage=Tray;
-    tray.hIcon=cls.hIconSm;
+    plainIcon=tray.hIcon=cls.hIconSm;
     wcscpy(tray.szTip,L"AI Meter Widget");
     Shell_NotifyIconW(NIM_ADD,&tray);
     if(!testing && !configReadable) warnConfig(L"widget.txt 읽기 오류로 설정 저장을 중지했습니다. 원본 파일을 확인하세요.");
@@ -1933,19 +2187,30 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     ShowWindow(win,SW_SHOWNOACTIVATE);
     updateWatches();
     armPoll();
+    checkAlertMotion();
+    probeRegistration();
     MSG msg{};
     bool running=true;
     while(running) {
-        HANDLE events[5];DWORD count=0;
+        HANDLE events[6];DWORD count=0;
         for(int i=0;i<4;i++) if(watches[i].io.hEvent) {
             events[count++]=watches[i].io.hEvent;
+        }
+        DWORD registrationIndex=MAXDWORD;
+        if(registration.process) {
+            registrationIndex=count;
+            events[count++]=registration.process;
         }
         DWORD dialogIndex=count;
         if(dialog.process) events[count++]=dialog.process;
         auto result=MsgWaitForMultipleObjectsEx(count,events,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         if(result==WAIT_FAILED) break;
         if(result<count) {
-            if(result==dialogIndex) readSettings();
+            if(result==registrationIndex) {
+                if(registration.collect() && registration.bytes.size()==1)
+                    reportRegistration(registration.bytes[0]==1,false);
+                registration.close();
+            } else if(result==dialogIndex) readSettings();
             else onActivity();
         }
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {

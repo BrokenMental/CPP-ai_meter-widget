@@ -24,6 +24,8 @@ static class Settings {
         var light=(RadioButton)dialog.FindName("LightTheme");
         var dark=(RadioButton)dialog.FindName("DarkTheme");
         var palette=new Dictionary<string,string> {
+            {"Reminder","#FFF0C9"},{"ReminderText","#814100"},
+            {"Ok","#076849"},{"Error","#B12E36"},{"Accent","#5946C7"},{"Ink","#FFFFFF"},
             {"Text","#1E2736"},{"Secondary","#535E6F"},{"Rail","#A0ACBC"},
             {"Knob","#FFFFFF"},{"Selected","#2F4158"},{"Contrast","#FFFFFF"},
             {"Hover","#E4EAF2"},{"Border","#CBD3DF"},{"Panel","#F2F4F7"},
@@ -99,6 +101,8 @@ static class Settings {
     }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool PostMessageW(IntPtr window,uint message,IntPtr wParam,IntPtr lParam);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr SendMessageW(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
     const string TransparencyKey="transparency=";
     internal static bool TryTransparency(string arg,out int value) {
         value=0;
@@ -161,6 +165,207 @@ static class Settings {
         startup.Checked+=changed;
         startup.Unchecked+=changed;
     }
+    sealed class AlertPanel {
+        readonly Window window;
+        readonly HashSet<string> enabled;
+        readonly HashSet<string> candidates=new HashSet<string>();
+        readonly Dictionary<string,TextBlock> labels=new Dictionary<string,TextBlock>();
+        readonly Dictionary<string,AiLauncher.Request> results=new Dictionary<string,AiLauncher.Request>();
+        readonly Button connect,approve,decline;
+        readonly TextBlock hint;
+        readonly FrameworkElement main,review,notice;
+        readonly StackPanel list;
+        bool busy;
+        AiLauncher.Request[] pending;
+        static void AddDuration(Window dialog,string[] args,string name,string key) {
+            string[] values={"0","5","10","30","-1"};
+            string[] titles={"끔","5초","10초","30초","확인할 때까지"};
+            var row=new DockPanel {Margin=new Thickness(0,3,0,2)};
+            row.Children.Add(new TextBlock {Text=name,Width=53,VerticalAlignment=VerticalAlignment.Center});
+            var choices=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};
+            var inset=new Border {Child=choices,CornerRadius=new CornerRadius(8),Padding=new Thickness(2)};
+            inset.SetResourceReference(Border.BackgroundProperty,"MeterInset");
+            row.Children.Add(inset);
+            int selected=Array.FindIndex(values,v=>args.Contains(key+"="+v));
+            for(int i=0;i<values.Length;i++) {
+                var value=values[i];
+                var button=new RadioButton {Content=titles[i],GroupName=key,FontSize=12,
+                    Padding=new Thickness(7,5,7,5),IsChecked=i==(selected<0?4:selected)};
+                System.Windows.Automation.AutomationProperties.SetAutomationId(button,key+"-"+value);
+                System.Windows.Automation.AutomationProperties.SetName(button,name+" 깜빡임 "+titles[i]);
+                button.Checked+=delegate {Emit(key+"="+value);};
+                choices.Children.Add(button);
+            }
+            ((StackPanel)dialog.FindName("PulseOptions")).Children.Add(row);
+        }
+        public AlertPanel(Window dialog,HashSet<string> states,string[] args) {
+            window=dialog; enabled=states;
+            notice=(FrameworkElement)dialog.FindName("RestartNotice");
+            connect=(Button)dialog.FindName("ConnectAi");
+            hint=(TextBlock)dialog.FindName("AlertHint");
+            main=(FrameworkElement)dialog.FindName("MainPage");
+            review=(FrameworkElement)dialog.FindName("Consent");
+            approve=(Button)dialog.FindName("Approve");
+            decline=(Button)dialog.FindName("Decline");
+            list=(StackPanel)dialog.FindName("ReviewList");
+            if(nativeOwner==IntPtr.Zero) {
+                ((FrameworkElement)dialog.FindName("Alerts")).Visibility=Visibility.Collapsed;
+                return;
+            }
+            AddDuration(dialog,args,"위젯","widgetPulse");
+            AddDuration(dialog,args,"트레이","trayPulse");
+            var sound=(CheckBox)dialog.FindName("AlertSound");
+            const int SoundChanged=0x8005;
+            bool syncing=false;
+            Action syncSound=delegate {
+                syncing=true;
+                sound.IsChecked=SendMessageW(nativeOwner,SoundChanged,IntPtr.Zero,IntPtr.Zero)!=IntPtr.Zero;
+                syncing=false;
+            };
+            syncSound();
+            RoutedEventHandler changeSound=delegate {
+                if(!syncing) Emit(sound.IsChecked==true?"sound=on":"sound=off");
+            };
+            sound.Checked+=changeSound;
+            sound.Unchecked+=changeSound;
+            connect.Click+=delegate {Begin();};
+            approve.Click+=delegate {Run(true);};
+            decline.Click+=delegate {Cancel();};
+            ((StackPanel)dialog.FindName("ConsentHeader")).MouseLeftButtonDown+=delegate {dialog.DragMove();};
+            dialog.PreviewKeyDown+=delegate(object sender,System.Windows.Input.KeyEventArgs e) {
+                if(e.Key==System.Windows.Input.Key.Escape && review.IsVisible) {e.Handled=true;Cancel();}
+            };
+            dialog.SourceInitialized+=delegate {
+                var source=(System.Windows.Interop.HwndSource)PresentationSource.FromVisual(dialog);
+                source.AddHook(delegate(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled) {
+                    if(message==SoundChanged) dialog.Dispatcher.BeginInvoke(syncSound);
+                    if(message==0x8004) dialog.Dispatcher.BeginInvoke(new Action(Begin));
+                    return IntPtr.Zero;
+                });
+            };
+            if(args.Contains("--connect-ai")) dialog.ContentRendered+=delegate {if(pending==null) Begin();};
+        }
+        public void AddRow(Grid row,CheckBox item,string name) {
+            var label=new TextBlock {HorizontalAlignment=HorizontalAlignment.Right,
+                VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,61,0),FontSize=12};
+            System.Windows.Automation.AutomationProperties.SetAutomationId(label,"Alert-"+name);
+            labels.Add(name,label);
+            row.Children.Add(label);
+            RoutedEventHandler changed=delegate {results.Remove(name);Refresh();};
+            item.Checked+=changed;item.Unchecked+=changed;
+        }
+        void Set(string name,string text,string color,string help) {
+            var label=labels[name];
+            label.Text="●  "+text;
+            label.SetResourceReference(TextBlock.ForegroundProperty,"Meter"+color);
+            label.ToolTip=help;
+            System.Windows.Automation.AutomationProperties.SetHelpText(label,help);
+        }
+        public void Refresh() {
+            candidates.Clear();
+            bool registered=false;
+            foreach(var name in labels.Keys) {
+                labels[name].Visibility=enabled.Contains(name)?Visibility.Visible:Visibility.Collapsed;
+                if(!enabled.Contains(name)) continue;
+                AiLauncher.Request result;
+                if(results.TryGetValue(name,out result)) {
+                    if(result.Error!=null || result.Details!=null) candidates.Add(name);
+                    else registered=true;
+                    if(result.Error!=null) Set(name,"연결 실패","Error",result.Error);
+                    else if(result.Details==null) Set(name,"연결 성공","Ok","알림 설정을 확인했습니다. AI를 새로 실행하세요.");
+                    else Set(name,"미연결","Secondary","개인 설정 변경에 동의해야 합니다.");
+                    continue;
+                }
+                var status=AiLauncher.Status(name);
+                if(status==AiLauncher.Registration.Available || status==AiLauncher.Registration.Check)
+                    candidates.Add(name);
+                switch(status) {
+                case AiLauncher.Registration.Registered:registered=true;Set(name,"등록됨","Ok","개인 설정에서 알림 명령을 찾았습니다.");break;
+                case AiLauncher.Registration.MissingCli:Set(name,"CLI 필요","Error",name+" CLI 설치와 실행 경로를 확인하세요.");break;
+                case AiLauncher.Registration.Unsupported:Set(name,"미지원","Secondary","사용량 조회만 지원합니다.");break;
+                case AiLauncher.Registration.Check:Set(name,"확인 필요","Error","알림 설정을 읽지 못했습니다.");break;
+                default:Set(name,"미연결","Secondary","위의 버튼을 눌러 작업 알림을 연결하세요.");break;
+                }
+            }
+            notice.Visibility=registered?Visibility.Visible:Visibility.Collapsed;
+            connect.IsEnabled=candidates.Count>0;
+            hint.Text=connect.IsEnabled?"켜 둔 AI 중 아직 연결하지 않은 항목을 함께 연결합니다.":
+                registered?"위젯 하단에서 작업 상태를 확인하세요.":
+                enabled.Any(AiLauncher.Supports)?"알림을 받으려면 해당 CLI를 설치한 뒤 설정을 다시 여세요.":"아래에서 알림을 지원하는 AI를 켜세요.";
+        }
+        void Begin() {
+            if(busy || review.IsVisible) return;
+            Refresh();
+            if(!connect.IsEnabled) return;
+            pending=Meter.Sources.Where(candidates.Contains)
+                .Select(n=>new AiLauncher.Request(n)).ToArray();
+            Run(false);
+        }
+        void ReturnToList() {
+            review.Visibility=Visibility.Collapsed;
+            main.Visibility=Visibility.Visible;
+            main.IsEnabled=true;
+            Refresh();
+            ((FrameworkElement)window.FindName("SourceList")).BringIntoView();
+        }
+        void Cancel() {
+            ReturnToList();
+            hint.Text="연결을 취소했습니다. 개인 설정은 변경되지 않았습니다.";
+            connect.Focus();
+        }
+        async void Run(bool apply) {
+            if(busy) return;
+            busy=true;
+            review.Visibility=Visibility.Collapsed;
+            main.Visibility=Visibility.Visible;
+            main.IsEnabled=false;
+            try {
+                foreach(var request in pending) {
+                    if(apply && (request.Details==null || request.Error!=null)) continue;
+                    hint.Text=request.Name+(apply?" 알림을 연결하고 있습니다…":" 설정을 확인하고 있습니다…");
+                    Set(request.Name,apply?"연결 중":"확인 중","Accent",hint.Text);
+                    await System.Threading.Tasks.Task.Run(()=>request.Run(apply));
+                    if(!window.IsVisible) return;
+                    results[request.Name]=request;
+                }
+            } finally {busy=false;main.IsEnabled=true;}
+            ReturnToList();
+            if(apply && pending.Any(r=>r.Error==null && r.Details==null)) {
+                Emit("alerts=connected");
+                notice.BringIntoView();
+                if(SystemParameters.ClientAreaAnimation) {
+                    var flash=new System.Windows.Media.Animation.DoubleAnimation(1,0.55,TimeSpan.FromMilliseconds(550)) {
+                        AutoReverse=true,RepeatBehavior=new System.Windows.Media.Animation.RepeatBehavior(4),
+                        FillBehavior=System.Windows.Media.Animation.FillBehavior.Stop
+                    };
+                    notice.BeginAnimation(UIElement.OpacityProperty,flash);
+                }
+            }
+            var changes=pending.Where(r=>r.Details!=null && r.Error==null).ToArray();
+            int failed=pending.Count(r=>r.Error!=null);
+            if(apply || changes.Length==0) return;
+            list.Children.Clear();
+            foreach(var r in changes) {
+                var detail=new TextBlock {Text=r.Details,TextWrapping=TextWrapping.Wrap,FontSize=12,Margin=new Thickness(0,8,0,0)};
+                var entry=new StackPanel();
+                entry.Children.Add(new TextBlock {Text=r.Name,FontWeight=FontWeights.SemiBold,FontSize=14});
+                entry.Children.Add(new TextBlock {Text=r.Name=="Codex"?"이벤트 9개 등록 및 도우미 명령 신뢰":
+                    r.Name=="Antigravity"?"앱과 IDE가 공유하는 설정에 등록":"개인 CLI 설정에 알림 명령 등록",
+                    Margin=new Thickness(0,3,0,6),FontSize=12,TextWrapping=TextWrapping.Wrap});
+                entry.Children.Add(new Expander {Header="변경 내용 보기",Content=detail,Foreground=window.Foreground,FontSize=12});
+                list.Children.Add(new Border {Background=(System.Windows.Media.Brush)window.Resources["MeterPanel"],
+                    CornerRadius=new CornerRadius(10),Padding=new Thickness(13,10,13,10),Margin=new Thickness(0,0,3,6),Child=entry});
+            }
+            if(failed>0) list.Children.Add(new TextBlock {Text="연결 불가  ·  "+String.Join(", ",pending.Where(r=>r.Error!=null).Select(r=>r.Name)),TextWrapping=TextWrapping.Wrap});
+            approve.Content=changes.Length+"개 AI 연결 동의";
+            review.MaxHeight=Math.Max(240,main.ActualHeight-10);
+            main.Visibility=Visibility.Hidden;
+            review.Visibility=Visibility.Visible;
+            ((ScrollViewer)window.FindName("ReviewScroll")).ScrollToTop();
+            decline.Focus();
+        }
+    }
+
     public static void Run(string[] args) {
         if(args.Contains("--native")) {
             nativeOwner=new IntPtr(long.Parse(args[2]));
@@ -175,14 +380,7 @@ static class Settings {
                 dialog=(Window)System.Windows.Markup.XamlReader.Load(stream);
             ConfigureTheme(dialog,args);
             ConfigurePassThrough(dialog);
-            var refreshAlerts=new List<Action>();
-            ((Button)dialog.FindName("ConnectAi")).Click+=delegate {
-                AiLauncher.ConnectOnly();
-                foreach(var refresh in refreshAlerts) refresh();
-            };
-            ((Button)dialog.FindName("OpenCodexTab")).Click+=delegate {
-                if(AiLauncher.Open()) dialog.Close();
-            };
+            var alerts=new AlertPanel(dialog,states,args);
             var owner=new System.Windows.Interop.WindowInteropHelper(dialog);
             owner.Owner=new IntPtr(long.Parse(args[2]));
             parent.EnableRaisingEvents=true;
@@ -240,44 +438,10 @@ static class Settings {
                 }
                 var row=new Grid {Height=40};
                 row.Children.Add(item);
-                var alerts=new Button {
-                    HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center,
-                    Margin=new Thickness(0,0,59,0),Padding=new Thickness(8,3,8,3),FontSize=12,
-                    Cursor=System.Windows.Input.Cursors.Hand,Visibility=Visibility.Collapsed
-                };
-                System.Windows.Automation.AutomationProperties.SetAutomationId(alerts,"Alert-"+source);
-                ToolTipService.SetShowOnDisabled(alerts,true);
-                Action refresh=delegate {
-                    var status=item.IsChecked==true?AiLauncher.Status(source):AiLauncher.Registration.Unsupported;
-                    alerts.Visibility=status==AiLauncher.Registration.Unsupported?Visibility.Collapsed:Visibility.Visible;
-                    alerts.IsEnabled=status!=AiLauncher.Registration.MissingCli;
-                    switch(status) {
-                    case AiLauncher.Registration.Registered:
-                        alerts.Content="알림 등록됨";
-                        alerts.ToolTip="등록된 작업 알림의 연결 상태를 확인합니다.";
-                        break;
-                    case AiLauncher.Registration.MissingCli:
-                        alerts.Content="알림용 CLI 필요";
-                        alerts.ToolTip=source+" CLI를 설치한 후 작업 알림을 연결하세요.";
-                        break;
-                    case AiLauncher.Registration.Check:
-                        alerts.Content="알림 설정 확인";
-                        alerts.ToolTip="작업 알림 설정을 읽지 못했습니다. 눌러서 확인하세요.";
-                        break;
-                    default:
-                        alerts.Content="작업 알림 연결";
-                        alerts.ToolTip=source+"의 작업 완료 알림을 받으려면 한 번만 연결하세요.";
-                        break;
-                    }
-                };
-                alerts.Click+=delegate {AiLauncher.ConnectOnly(source);refresh();};
-                item.Checked+=delegate {refresh();};
-                item.Unchecked+=delegate {refresh();};
-                refreshAlerts.Add(refresh);
-                row.Children.Add(alerts);
+                alerts.AddRow(row,item,source);
                 sources.Children.Add(row);
-                refresh();
             }
+            alerts.Refresh();
             dialog.ShowDialog();
         }
     }

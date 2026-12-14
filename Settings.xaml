@@ -73,9 +73,44 @@
         </Setter.Value>
       </Setter>
     </Style>
+    <SolidColorBrush x:Key="MeterReminder" Color="#493414"/>
+    <SolidColorBrush x:Key="MeterReminderText" Color="#FFDA8B"/>
+    <Style x:Key="RestartNotice" TargetType="Border">
+      <Setter Property="Background" Value="{DynamicResource MeterReminder}"/>
+      <Setter Property="CornerRadius" Value="9"/>
+      <Setter Property="Padding" Value="12,9"/>
+      <Setter Property="Margin" Value="0,8,0,0"/>
+      <Setter Property="TextElement.Foreground" Value="{DynamicResource MeterReminderText}"/>
+    </Style>
+    <SolidColorBrush x:Key="MeterOk" Color="#65DFB8"/>
+    <SolidColorBrush x:Key="MeterError" Color="#FF948D"/>
+    <SolidColorBrush x:Key="MeterAccent" Color="#B6AEFF"/>
+    <SolidColorBrush x:Key="MeterInk" Color="#21194B"/>
+    <Style x:Key="ActionButton" TargetType="Button">
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Background" Value="{DynamicResource MeterAccent}"/>
+      <Setter Property="Foreground" Value="{DynamicResource MeterInk}"/>
+      <Setter Property="Height" Value="36"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Name="Face" Background="{TemplateBinding Background}" CornerRadius="9" Padding="12,0">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".88"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Face" Property="Opacity" Value=".72"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value=".55"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
   <Border Background="{DynamicResource MeterContrast}" BorderBrush="{DynamicResource MeterBorder}" BorderThickness="1" CornerRadius="18" Padding="18,14,18,16">
-    <DockPanel>
+    <Grid>
+    <DockPanel Name="MainPage">
       <Grid Name="Header" DockPanel.Dock="Top" Background="Transparent" Margin="2,0,0,15">
         <StackPanel Orientation="Horizontal">
           <TextBlock Text="설정" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
@@ -118,14 +153,6 @@
               <StackPanel Name="PassThroughSection">
                 <CheckBox Name="PassThrough" Content="클릭 투과 모드" Tag="위젯 아래 창을 클릭합니다. 트레이에서도 해제 가능"/>
                 <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
-                <DockPanel Margin="13,8,13,4">
-                  <Button Name="ConnectAi" Content="AI 작업 알림 연결" Cursor="Hand" Padding="10,5"/>
-                  <Button Name="OpenCodexTab" Content="AI 터미널 열기" HorizontalAlignment="Right" Cursor="Hand"
-                          Padding="10,5" ToolTip="프로젝트 폴더를 선택하고 처음 한 번 알림 연결을 검토합니다."/>
-                </DockPanel>
-                <TextBlock Margin="13,0,13,8" TextWrapping="Wrap" FontSize="12"
-                           Text="사용량과 작업 알림은 별도입니다. 아래에서 AI를 켜고 작업 알림 연결을 누르세요. 한 번 연결하면 평소처럼 AI를 실행해도 알림을 받습니다. IDE 창 전환은 감지하지 않습니다."/>
-                <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
               </StackPanel>
               <Grid Margin="13,10,13,12">
                 <Grid.ColumnDefinitions>
@@ -161,7 +188,30 @@
               </Grid>
             </StackPanel>
           </Border>
-          <Grid Margin="3,17,4,9">
+          <StackPanel Name="Alerts" Margin="2,10,2,0">
+            <Border Background="{DynamicResource MeterPanel}" CornerRadius="10" Margin="0,0,0,9">
+              <StackPanel>
+                <CheckBox Name="AlertSound" Content="작업 알림 소리" Tag="Windows 팝업이 꺼져 있어도 소리를 재생합니다"/>
+                <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,0"/>
+                <TextBlock Text="알림 깜빡임" FontWeight="SemiBold" Margin="13,9,13,5"
+                           ToolTip="처음 5초간 깜빡인 뒤 천천히 밝기가 바뀝니다. 꺼도 상태 색상은 유지됩니다."/>
+                <StackPanel Name="PulseOptions" Margin="13,0,13,9"/>
+              </StackPanel>
+            </Border>
+            <Button Name="ConnectAi" Style="{StaticResource ActionButton}" AutomationProperties.Name="AI 작업 알림 연결">
+              <StackPanel Orientation="Horizontal">
+                <Path Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"
+                      StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" VerticalAlignment="Center"
+                      Margin="0,0,8,0" Data="M1,12 Q3,10 3,7 C3,0 13,0 13,7 Q13,10 15,12 Z M6,14 Q8,17 10,14 M8,2 L8,1"/>
+                <TextBlock Text="AI 작업 알림 연결"/>
+              </StackPanel>
+            </Button>
+            <Border Name="RestartNotice" Style="{StaticResource RestartNotice}" Visibility="Collapsed">
+              <TextBlock FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap" Text="연결 전에 열어 둔 AI 세션은 작업을 마친 뒤 종료하고 다시 시작하세요."/>
+            </Border>
+            <TextBlock Name="AlertHint" FontSize="12" Margin="2,7,2,0" TextWrapping="Wrap" Foreground="{DynamicResource MeterSecondary}"/>
+          </StackPanel>
+          <Grid Margin="3,12,4,9">
             <TextBlock Text="AI 연결" FontWeight="SemiBold" FontSize="14"/>
             <TextBlock Name="Count" Foreground="{DynamicResource MeterCaption}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
           </Grid>
@@ -218,5 +268,32 @@
         </StackPanel>
       </ScrollViewer>
     </DockPanel>
+    <DockPanel Name="Consent" Visibility="Collapsed" Margin="3,5">
+      <StackPanel Name="ConsentHeader" DockPanel.Dock="Top" Background="Transparent">
+        <TextBlock Text="AI Meter Widget   /   작업 알림" Foreground="{DynamicResource MeterAccent}" FontWeight="SemiBold"/>
+        <TextBlock Text="작업 알림을 연결할까요?" FontWeight="SemiBold" FontSize="21" Margin="0,9,0,8"/>
+      </StackPanel>
+      <Grid DockPanel.Dock="Bottom" Margin="0,16,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
+        <Button Name="Decline" Content="취소" Style="{StaticResource ActionButton}" Background="{DynamicResource MeterPanel}"
+                Foreground="{DynamicResource MeterText}" Margin="0,0,8,0"/>
+        <Button Name="Approve" Grid.Column="1" Style="{StaticResource ActionButton}"/>
+      </Grid>
+      <ScrollViewer Name="ReviewScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <TextBlock Text="아래 AI의 개인 설정에 작업 알림 명령을 추가합니다. 이 PC의 모든 로컬 프로젝트에 적용됩니다." TextWrapping="Wrap" Margin="0,0,0,14"/>
+          <Border Style="{StaticResource RestartNotice}" Margin="0,0,0,12">
+            <TextBlock FontWeight="SemiBold" TextWrapping="Wrap" Text="연결 후에는 기존 AI 세션을 종료하고 다시 시작하세요. 진행 중인 작업은 먼저 마쳐 주세요."/>
+          </Border>
+          <StackPanel Name="ReviewList"/>
+          <TextBlock Text="데이터 처리" FontWeight="SemiBold" Margin="0,14,0,5"/>
+          <TextBlock Text="도우미가 질문과 답변이 포함될 수 있는 이벤트를 받습니다. 위젯에는 AI 이름, 작업 상태, 폴더명, 식별자와 시각만 전달합니다. 대화는 저장하거나 외부로 보내지 않습니다."
+                     TextWrapping="Wrap" Foreground="{DynamicResource MeterCaption}" LineHeight="20"/>
+          <TextBlock Text="사용량 스위치를 꺼도 알림 등록은 유지됩니다."
+                     TextWrapping="Wrap" Margin="0,12,0,0" Foreground="{DynamicResource MeterSecondary}" FontSize="12"/>
+        </StackPanel>
+      </ScrollViewer>
+    </DockPanel>
+    </Grid>
   </Border>
 </Window>

@@ -142,6 +142,13 @@ try {
     Send-MeterEvent 0x111 100
     Save-MeterPreview 'native-read' | Out-Null
     if(![MeterWindow]::Relay($handle,"end`tsession`t`tProject`t2")){throw 'Codex session close dropped'}
+    if(![MeterWindow]::Relay($handle,"work`tsecond`tturn`tAI Meter`t3")){throw 'Work event dropped'}
+    Save-MeterPreview 'native-working' | Out-Null
+    if(![MeterWindow]::Relay($handle,"done`tsecond`tturn`tAI Meter`t4")){throw 'Done event dropped'}
+    Save-MeterPreview 'native-complete' | Out-Null
+    Start-Sleep -Milliseconds 650
+    Save-MeterPreview 'native-complete-rest' | Out-Null
+    if(![MeterWindow]::Relay($handle,"end`tsecond`t`tAI Meter`t5")){throw 'Session close dropped'}
     Send-MeterEvent 0x111 5
     Switch-MeterTheme Dark System
     Send-MeterEvent 0x1A
@@ -282,7 +289,35 @@ try {
     Switch-MeterTheme Dark Light
     $window=Open-MeterSettings
     $openTab=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'OpenCodexTab'))
-    if(!$openTab -or !$openTab.Current.IsEnabled){throw 'Missing Codex tab launcher'}
+    $connect=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'ConnectAi'))
+    if($openTab -or !$connect){throw 'Expected only the batch alert button'}
+    function Get-PulseChoice([string]$key,[int]$seconds) {
+        $radio=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,"$key-$seconds"))
+        if(!$radio -or $radio.Current.IsOffscreen){throw "Missing option $key-$seconds"}
+        $radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    }
+    foreach($key in 'widgetPulse','trayPulse'){
+        foreach($seconds in 0,5,10,30,-1){[void](Get-PulseChoice $key $seconds)}
+        if(!(Get-PulseChoice $key -1).Current.IsSelected){throw "Unexpected default for $key"}
+    }
+    (Get-PulseChoice 'widgetPulse' 5).Select()
+    (Get-PulseChoice 'trayPulse' 30).Select()
+    Start-Sleep -Milliseconds 300
+    $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    for($i=0;$i -lt 50 -and ![MeterWindow]::IsWindowEnabled($handle);$i++){Start-Sleep -Milliseconds 100}
+    $window=Open-MeterSettings
+    if(!(Get-PulseChoice 'widgetPulse' 5).Current.IsSelected -or !(Get-PulseChoice 'trayPulse' 30).Current.IsSelected){
+        throw 'Separate pulse choices did not survive reopening settings'
+    }
+    $sound=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'AlertSound'))
+    $soundToggle=$sound.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    $originalSound=[int]$soundToggle.Current.ToggleState
+    $soundToggle.Toggle()
+    Start-Sleep -Milliseconds 300
+    if([MeterWindow]::SendMessage($handle,0x8005,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq $originalSound){throw 'Sound did not reach widget'}
+    Send-MeterEvent 0x111 114
+    Start-Sleep -Milliseconds 300
+    if([int]$soundToggle.Current.ToggleState -ne $originalSound){throw 'Sound did not reach settings'}
     $pass=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'PassThrough'))
     $toggle=$pass.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
     if([int]$toggle.Current.ToggleState -ne 1){throw 'Settings missed initial pass-through state'}
@@ -344,7 +379,7 @@ try {
     $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Start-Sleep -Milliseconds 200
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
-    Start-Sleep -Milliseconds 700
+    for($i=0;$i -lt 50 -and ![MeterWindow]::IsWindowEnabled($handle);$i++){Start-Sleep -Milliseconds 100}
     if(![MeterWindow]::IsWindowEnabled($handle)){throw 'Owner not enabled'}
     if(!([MeterWindow]::GetWindowLongW($handle,-20) -band 0x20)){throw 'Settings reset click through'}
     Send-MeterEvent 0x111 5
@@ -352,6 +387,65 @@ try {
     $rect=[Drawing.Rectangle]::Empty
     [void][MeterWindow]::GetClientRect($handle,[ref]$rect)
     if($rect.Height -ge $mini){throw 'Settings did not reach widget'}
+    # Only these two CLI paths are active. Both use disposable personal settings.
+    $fixture=(New-Item -ItemType Directory -Path (Join-Path $previewDir ([guid]::NewGuid().ToString('N')))).FullName
+    foreach($cli in 'claude','copilot'){[IO.File]::WriteAllText("$fixture\$cli.cmd",'@exit /b 1')}
+    $info=[Diagnostics.ProcessStartInfo]::new((Resolve-Path "$OutDir\AiMeterWidget.Forms.exe").Path,
+        ('--settings '+$p.Id+' '+$handle+' --native --connect-ai "Claude Code" "GitHub Copilot" DeepSeek'))
+    $info.UseShellExecute=$false
+    $info.EnvironmentVariables['PATH']=$fixture+';'+$env:PATH
+    $info.EnvironmentVariables['CLAUDE_CONFIG_DIR']=$fixture
+    $info.EnvironmentVariables['COPILOT_HOME']=$fixture
+    $batch=[Diagnostics.Process]::Start($info)
+    try {
+        $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$batch.Id)
+        function Find-BatchControl([string]$id,[bool]$enabled=$true) {
+            for($attempt=0;$attempt -lt 60;$attempt++){
+                Start-Sleep -Milliseconds 100
+                $element=$parentElement.FindFirst($scope,$condition)
+                if(!$element){$element=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$condition)}
+                if(!$element){continue}
+                $control=$element.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,$id))
+                if($control -and !$control.Current.IsOffscreen -and $control.Current.IsEnabled -eq $enabled){return $control}
+            }
+            throw "Missing batch control $id"
+        }
+        function Invoke-BatchControl([string]$id) {
+            (Find-BatchControl $id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 400
+        }
+        function Save-BatchPreview([string]$name) {
+            $childWindow=$parentElement.FindFirst($scope,$condition)
+            if(!$childWindow){$childWindow=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$condition)}
+            $handle=[IntPtr]$childWindow.Current.NativeWindowHandle
+            [void](Save-MeterPreview $name)
+        }
+        $parentElement=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
+        $approve=Find-BatchControl 'Approve'
+        if($approve.Current.Name -notlike '2*'){throw 'Wrong provider count'}
+        Start-Sleep -Milliseconds 250
+        Save-BatchPreview 'batch-consent'
+        Invoke-BatchControl 'Decline'
+        $copilotFile="$fixture\hooks\ai-meter-widget.json"
+        if((Test-Path "$fixture\settings.json") -or (Test-Path $copilotFile)){throw 'Consent wrote files before approval'}
+        Invoke-BatchControl 'ConnectAi'
+        $approve=Find-BatchControl 'Approve'
+        [IO.File]::WriteAllText("$fixture\settings.json",'{')
+        Invoke-BatchControl 'Approve'
+        [void](Find-BatchControl 'ConnectAi')
+        Save-BatchPreview 'batch-results'
+        if(!(Test-Path $copilotFile) -or [IO.File]::ReadAllText("$fixture\settings.json") -ne '{'){throw 'Partial failure handling'}
+        [IO.File]::WriteAllText("$fixture\settings.json",'{}')
+        Invoke-BatchControl 'ConnectAi'
+        if((Find-BatchControl 'Approve').Current.Name -notlike '1*'){throw 'Already connected provider repeated'}
+        Invoke-BatchControl 'Approve'
+        [void](Find-BatchControl 'ConnectAi' $false)
+        Save-BatchPreview 'batch-complete'
+        if(!([IO.File]::ReadAllText("$fixture\settings.json") | ConvertFrom-Json).hooks.Stop){throw 'Retry failed'}
+        'Batch consent, cancellation, partial failure and retry passed'
+    } finally {
+        if(!$batch.HasExited){[void]$batch.CloseMainWindow();if(!$batch.WaitForExit(2000)){$batch.Kill()}}
+    }
     'Native smoke passed'
 } finally {
     Send-MeterEvent 0x1F

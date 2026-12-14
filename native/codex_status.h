@@ -6,6 +6,7 @@ struct CodexStatus {
     unsigned long long stamp=0;
     bool unread=false;
     std::wstring tab;
+    ULONGLONG received=0;
     std::wstring provider() const {
         auto separator=session.find(L':');
         return separator==session.npos?L"Codex":session.substr(0,separator);
@@ -107,6 +108,7 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
     auto stamp=std::wcstoull(stampText.c_str(),nullptr,10);
     auto prior=std::find_if(codexStatuses.begin(),codexStatuses.end(),
         [&](const CodexStatus& status){return status.session==fields[1];});
+    auto received=GetTickCount64();
     bool repeated=false,unread=alertKind(event)!=0;
     if(tab.size()==33 && tab[0]==L'f') {tab[0]=L'u';unread=false;}
     if(prior!=codexStatuses.end()) {
@@ -118,32 +120,45 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
            (prior->event==L"done" || prior->event==L"interrupt" || prior->event==L"end")) return false;
         if(turn.empty()) turn=prior->turn;
         repeated=prior->turn==turn && prior->event==event;
-        if(repeated) unread=prior->unread;
+        if(repeated) {unread=prior->unread;received=prior->received;}
         codexStatuses.erase(prior);
     }
     auto place=std::find_if(codexStatuses.begin(),codexStatuses.end(),
         [stamp](const CodexStatus& status){return stamp>status.stamp;});
     if(place==codexStatuses.end() && codexStatuses.size()>=64) return false;
-    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),std::move(event),stamp,unread,std::move(tab)});
+    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),std::move(event),stamp,unread,std::move(tab),received});
     if(codexStatuses.size()>64) codexStatuses.pop_back();
     if(!repeated && (codexOptions&alertKind(inserted->event))) alert=&*inserted;
     return true;
 }
 
-void appendCodexStatuses(HMENU menu) {
-    menuSessions.clear();
-    HMENU sessions=nullptr;
+// Events are ordered by timestamp. Keep an unread task visible over newer background work.
+const CodexStatus* featuredTask() {
+    const CodexStatus* latest=nullptr;
     for(const auto& status:codexStatuses) {
         if(status.event==L"end") continue;
-        if(!sessions) sessions=CreatePopupMenu();
-        if(!sessions) return;
+        if(status.unread) return &status;
+        if(!latest) latest=&status;
+    }
+    return latest;
+}
+
+HMENU taskMenu() {
+    menuSessions.clear();
+    auto sessions=CreatePopupMenu();
+    if(!sessions) return nullptr;
+    for(const auto& status:codexStatuses) {
+        if(status.event==L"end") continue;
         std::wstring row=status.unread?L"● ":L"";
         for(auto c:status.project) {row+=c;if(c==L'&') row+=c;}
         row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+statusName(status.event);
         AppendMenuW(sessions,MF_STRING|(status.tab.empty()?MF_GRAYED:0),sessionBase+menuSessions.size(),row.c_str());
         menuSessions.push_back(status.session);
     }
-    if(!sessions) return;
+    if(menuSessions.empty()) {
+        AppendMenuW(sessions,MF_STRING|MF_GRAYED,0,L"아직 표시할 작업이 없습니다");
+        AppendMenuW(sessions,MF_STRING|MF_GRAYED,0,L"알림 연결 후 터미널에서 AI를 새로 실행하세요");
+    }
     AppendMenuW(sessions,MF_SEPARATOR,0,nullptr);
     AppendMenuW(sessions,MF_STRING|(unreadCount()?MF_ENABLED:MF_GRAYED),markCodexRead,L"미확인 표시 모두 지우기");
     auto options=CreatePopupMenu();
@@ -153,6 +168,12 @@ void appendCodexStatuses(HMENU menu) {
             AppendMenuW(options,MF_STRING|((codexOptions&(1<<i))?MF_CHECKED:0),optionBase+i,labels[i]);
         if(!AppendMenuW(sessions,MF_POPUP,UINT_PTR(options),L"Windows 알림")) DestroyMenu(options);
     }
+    return sessions;
+}
+
+void appendCodexStatuses(HMENU menu) {
+    auto sessions=taskMenu();
+    if(!sessions) return;
     auto title=std::wstring(L"AI 작업 상태");
     if(unreadCount()) title+=L" ("+std::to_wstring(unreadCount())+L")";
     if(!AppendMenuW(menu,MF_POPUP,UINT_PTR(sessions),title.c_str())) DestroyMenu(sessions);

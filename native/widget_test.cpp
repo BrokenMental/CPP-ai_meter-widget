@@ -198,19 +198,40 @@ static void testCodexStatuses() {
         COPYDATASTRUCT data{codexStatusMessage,DWORD(line.size()*sizeof(wchar_t)),line.data()};
         return proc(nullptr,WM_COPYDATA,0,LPARAM(&data))!=0;
     };
+    assert(!featuredTask());
+    auto empty=taskMenu();
+    assert(empty && GetSubMenu(empty,4) && menuSessions.empty());
+    DestroyMenu(empty);
     assert(!send(L"approval\tbroken"));
     assert(!send(L"approval\tbad/session\tturn-a\tAlpha\t1"));
     assert(send(L"submit\tsession-a\tturn-a\tAlpha & Beta\t10"));
     assert(send(L"approval\tsession-a\tturn-a\tAlpha & Beta\t20"));
     assert(!send(L"submit\tsession-a\tturn-a\tAlpha & Beta\t21"));
-    assert(unreadCount()==1);
+    assert(unreadCount()==1 && currentSignal()==Signal::Waiting);
+    auto alert=featuredTask();
+    assert(!audible(alert));
+    codexOptions|=AlertSound;
+    assert(audible(alert));
+    schedule.locked=true;
+    assert(!audible(alert));
+    schedule.locked=false;
+    schedule.suspended=true;
+    assert(!audible(alert));
+    schedule.suspended=false;
+    codexOptions&=~ApprovalAlerts;
+    assert(!audible(alert));
+    codexOptions|=ApprovalAlerts;
     proc(nullptr,WM_COMMAND,markCodexRead,0);
+    assert(!audible(alert));
+    codexOptions&=~AlertSound;
     assert(send(L"approval\tsession-a\tturn-a\tAlpha & Beta\t22"));
     assert(unreadCount()==0);
     assert(send(L"submit\tsession-b\tturn-b\tOther\t30"));
     assert(!send(L"work\tsession-a\tturn-a\tAlpha & Beta\t15"));
+    assert(featuredTask() && featuredTask()->session==L"session-b");
     assert(codexStatuses[0].session==L"session-b" && codexStatuses[1].event==L"approval");
     assert(send(L"error\tsession-a\tturn-a\tAlpha & Beta\t40"));
+    assert(currentSignal()==Signal::Error);
     assert(send(L"work\tsession-a\tturn-a\tAlpha & Beta\t50"));
     assert(send(L"input\tsession-a\tturn-a\tAlpha & Beta\t51"));
     assert(unreadCount()==1 && codexStatuses.front().event==L"input");
@@ -218,7 +239,9 @@ static void testCodexStatuses() {
     assert(unreadCount()==0);
     assert(send(L"done\tsession-a\tturn-a\tAlpha & Beta\t60"));
     assert(!send(L"approval\tsession-a\tturn-a\tAlpha & Beta\t70"));
+    assert(currentSignal()==Signal::Done);
     assert(send(L"end\tsession-b\t\tOther\t80"));
+    assert(taskHint().find(L"Alpha & Beta · ession-a · 답변 완료")!=wstring::npos);
     auto menu=CreatePopupMenu();
     appendCodexStatuses(menu);
     auto submenu=GetSubMenu(menu,0);
@@ -234,12 +257,15 @@ static void testCodexStatuses() {
     assert(send(L"interrupt\tsession-a\tturn-new\tAlpha & Beta\t100"));
     assert(send(L"done\tsession-c\tturn-c\tAlpha\t101\t123456789abc"));
     assert(send(L"approval\tsession-d\tturn-d\tAlpha\t102\t123456789def"));
+    assert(featuredTask()->session==L"session-d");
     assert(!readFocusedTab(L"") && !readFocusedTab(L"000000000000") && unreadCount()==2);
     assert(readFocusedTab(L"Codex-123456789abc") && unreadCount()==1);
     assert(!readFocusedTab(L"Codex-123456789abc") && codexStatuses.front().unread);
     assert(readFocusedTab(L"Codex-123456789def") && codexStatuses.front().event==L"approval");
     assert(send(L"input\tsession-e\tturn-e\tBeta\t103\t123456789def"));
     assert(!readFocusedTab(L"Codex-123456789def") && unreadCount()==1);
+    assert(send(L"work\tsession-g\tturn-g\tGamma\t105"));
+    assert(featuredTask()->session==L"session-e");
     assert(!send(L"input\tsession-f\tturn-f\tBeta\t104\tbad id"));
     codexStatuses.clear();
     for(wstring provider:{L"Claude",L"Antigravity",L"Copilot"}) {
@@ -283,6 +309,44 @@ int main() {
     win=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
         0,0,100,100,nullptr,nullptr,nullptr,nullptr);
     assert(win && !clickThrough());
+    assert(currentSignal()==Signal::None);
+    reportRegistration(true,false);
+    assert(currentSignal()==Signal::Connected);
+    assert(widgetPulse==untilRead && trayPulse==untilRead);
+    assert(!pulseFrame(0,0).next);
+    for(int seconds:{5,10,30}) {
+        auto end=ULONGLONG(seconds)*1000;
+        assert(pulseFrame(seconds,end-1).next==1);
+        assert(!pulseFrame(seconds,end).next && !pulseFrame(seconds,end+1).level);
+    }
+    assert(pulseFrame(untilRead,0).level==fullIntensity && !pulseFrame(untilRead,500).level);
+    assert(pulseFrame(untilRead,6000).level==8 && pulseFrame(untilRead,7000).level==0);
+    assert(pulseFrame(untilRead,86400000).next);
+    reportRegistration(true,true);
+    assert(pulseTimerArmed);
+    connectedAt=GetTickCount64()-5100;
+    refreshPulse();
+    assert(!pulseTimerArmed && currentSignal()==Signal::Connected);
+    codexStatuses.push_back({L"example",L"turn",L"Demo",L"done",1,true,L"123456789abc",GetTickCount64()-9000});
+    widgetPulse=5;trayPulse=untilRead;
+    refreshPulse();
+    assert(!widgetLevel && trayLevel && pulseTimerArmed);
+    widgetPulse=untilRead;trayPulse=0;
+    refreshPulse();
+    assert(widgetLevel && !trayLevel && pulseTimerArmed);
+    schedule.hidden=true;refreshPulse();
+    assert(!pulseTimerArmed);
+    schedule.hidden=false;schedule.locked=true;refreshPulse();
+    assert(!pulseTimerArmed);
+    schedule.locked=false;refreshPulse();
+    assert(pulseTimerArmed);
+    assert(readFocusedTab(L"Codex-123456789abc"));
+    refreshPulse();
+    assert(!pulseTimerArmed && !trayLevel && !widgetLevel);
+    codexStatuses.clear();
+    trayPulse=untilRead;
+    reportRegistration(false,false);
+    assert(alertWave().size()==17684 && !memcmp(alertWave().data(),"RIFF",4));
     auto original=GetWindowLongPtrW(win,GWL_EXSTYLE);
     for(bool enabled:{false,true}) {
         auto menu=widgetMenu(true);
@@ -291,7 +355,7 @@ int main() {
         assert(state!=UINT(-1) && bool(state&MF_CHECKED)==enabled);
         assert(GetMenuItemCount(menu)==7);
         assert(GetMenuItemID(menu,3)==ConnectAi);
-        assert(GetMenuItemID(menu,4)==OpenCodexTab);
+        assert(GetSubMenu(menu,4));
         assert(GetMenuItemID(menu,5)==(schedule.hidden?ShowWidget:Hide));
         DestroyMenu(menu);
         proc(win,WM_COMMAND,TogglePassThrough,0);
@@ -309,6 +373,15 @@ int main() {
         assert(bitmap.bmWidth==size && bitmap.bmHeight==size);
         DeleteObject(info.hbmColor);
         DeleteObject(info.hbmMask);
+        HICON marked=markedIcon(meterIcon(GetModuleHandleW(nullptr),size),signalColor(Signal::Connected));
+        assert(marked && GetIconInfo(marked,&info));
+        auto memory=CreateCompatibleDC(nullptr);
+        auto old=SelectObject(memory,info.hbmColor);
+        int center=size-size/5-max(1,size/16);
+        assert(GetPixel(memory,center,center)==signalColor(Signal::Connected));
+        SelectObject(memory,old);DeleteDC(memory);
+        DeleteObject(info.hbmColor);DeleteObject(info.hbmMask);
+        DestroyIcon(marked);
     }
     win=CreateWindowW(L"STATIC",L"",0,0,0,2,2,HWND_MESSAGE,nullptr,nullptr,nullptr);
     assert(win);
@@ -334,9 +407,16 @@ int main() {
     proc(win,WM_TIMER,ReadSettings,0);
     assert(!settingsQueued && transparency==45 && dialog.process);
     dialog.close();
+    settingsChanged(L"widgetPulse=10");
+    settingsChanged(L"trayPulse=30");
+    assert(!readPulseOption(L"trayPulse=15") && !readPulseOption(L"widgetPulse=5x"));
+    settingsChanged(L"sound=on");
+    assert(proc(win,SoundChanged,0,0));
     settingsChanged(L"transparency=80");
     WIN32_FILE_ATTRIBUTE_DATA attr{};
-    assert(pendingSave && GetFileAttributesExW(path,GetFileExInfoStandard,&attr) && !attr.nFileSizeLow);
+    assert(pendingSave);
+    assert(GetFileAttributesExW(path,GetFileExInfoStandard,&attr));
+    assert(!attr.nFileSizeLow);
     for(int i=0;i<400;i++) sources[1].collapsed.insert(wstring(75,L'한')+to_wstring(i));
     auto expected=sources[1].collapsed;
     single=true;view=Simple; used=true;
@@ -357,7 +437,13 @@ int main() {
     assert(!pendingSave && GetFileAttributesExW(path,GetFileExInfoStandard,&attr) && attr.nFileSizeLow>65536);
     sources[5].periods.clear();
     sources[1].collapsed.clear();single=false;view=Full;used=false;transparency=0;
+    codexOptions&=~AlertSound;
+    widgetPulse=trayPulse=untilRead;
     loadConfig();
+    assert(widgetPulse==10 && trayPulse==30);
+    assert(codexOptions&AlertSound);
+    settingsChanged(L"sound=off");
+    assert(!proc(win,SoundChanged,0,0));
     assert(sources[5].periods.at(L"한도:1")==L"일간" && sources[5].periods.at(L"한도:2")==L"09:00");
     assert(light && single && sources[1].collapsed==expected && view==Simple && used && transparency==80);
     proc(win,WM_THEMECHANGED,0,0);
@@ -398,7 +484,7 @@ int main() {
     plans[0].lastActivity=plans[1].lastActivity=now;
     plans[0].interval(3);plans[1].interval(5);
     assert(upcoming(now)==0);
-    width=260;height=250;viewHeight=height-header-footer;view=Mini;
+    width=260;viewHeight=188;height=header+viewHeight+footer;view=Mini;
     for(auto mode:{Full,Mini,Simple}) {
         view=mode; width=mode==Full?316:mode==Mini?260:240;
         for(int level:{0,26,80}) {
@@ -408,9 +494,9 @@ int main() {
         assert(hint(sliderLength()+30,height-21).empty());
     }
     view=Mini;width=260;transparency=0;
-    auto info=hint(170,230);
+    auto info=hint(170,height-20);
     assert(info.find(L"3분마다 갱신")!=wstring::npos && info.find(L"5분마다 갱신")!=wstring::npos);
-    assert(info==hint(170,235));
+    assert(info==hint(170,height-15));
     sources[0].rows[0].snapshot=true;
     makeFonts();
     auto dc=GetDC(nullptr);
@@ -445,10 +531,10 @@ int main() {
     assert(lines.back().y+24<=viewHeight);
     assert(followActivity(0));
     setPassThrough(false);
-    assert(!compactMini && header==24 && footer==38 && shown(0) && shown(1));
+    assert(!compactMini && header==24 && footer==controlHeight+taskHeight && shown(0) && shown(1));
     DestroyWindow(win);
     win=owner;
-    height=250;viewHeight=height-header-footer;
+    viewHeight=188;height=header+viewHeight+footer;
     int all=cardSize(sources[1]);
     sources[1].toggleGroup(L"Gemini Models");
     paintAll();
@@ -547,6 +633,8 @@ int main() {
         assert(hint(width-66,header-1)==L"전체 AI 보기");
         assert(hint(width-18,4)==L"메뉴");
         assert(hint(width-9,header+viewHeight/2)==L"다음 AI · Antigravity");
+        assert(onTaskRow(height-footer+12) && !onTaskRow(height-21));
+        assert(hint(width-54,height-footer+12)==taskHint());
         assert(hint(width-54,height-21)==refreshHint(time(nullptr)));
         click(width-54,height-21,false);
         assert(shown(0));
@@ -573,7 +661,8 @@ int main() {
     // A second click on the old arrow must not start a slider drag.
     sample();single=true;view=Full;layout();
     browse(1);
-    int oldY=header+(viewHeight+7)/2;
+    int oldY=header+(viewHeight+7)/2+taskHeight;
+    assert(oldY<header+viewHeight);
     click(16,oldY,false);
     assert(shown(0) && onSlider(16,oldY));
     click(16,oldY,true);
