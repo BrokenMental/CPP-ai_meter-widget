@@ -6,9 +6,97 @@ using System.Windows.Controls;
 
 // Run only while the settings window is open. The widget owns the saved state.
 static class Settings {
+    static bool SystemLight() {
+        try {
+            object value=Microsoft.Win32.Registry.GetValue(
+                @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize","AppsUseLightTheme",0);
+            return value is int && (int)value!=0;
+        } catch(UnauthorizedAccessException) {return false;}
+          catch(System.Security.SecurityException) {return false;}
+          catch(System.IO.IOException) {return false;}
+    }
+    static void ConfigureTheme(Window dialog,string[] args) {
+        if(nativeOwner==IntPtr.Zero) {
+            ((FrameworkElement)dialog.FindName("ThemeSection")).Visibility=Visibility.Collapsed;
+            return;
+        }
+        var system=(RadioButton)dialog.FindName("SystemTheme");
+        var light=(RadioButton)dialog.FindName("LightTheme");
+        var dark=(RadioButton)dialog.FindName("DarkTheme");
+        var palette=new Dictionary<string,string> {
+            {"Text","#1E2736"},{"Secondary","#535E6F"},{"Rail","#A0ACBC"},
+            {"Knob","#FFFFFF"},{"Selected","#2F4158"},{"Contrast","#FFFFFF"},
+            {"Hover","#E4EAF2"},{"Border","#CBD3DF"},{"Panel","#F2F4F7"},
+            {"Divider","#D1D8E2"},{"Inset","#E2E7EF"},{"Slider","#A0ACBC"},{"Caption","#3E4C5F"}
+        };
+        var converter=new System.Windows.Media.BrushConverter();
+        var darkBrushes=new Dictionary<string,object>();
+        var lightBrushes=new Dictionary<string,object>();
+        foreach(var entry in palette) {
+            string key="Meter"+entry.Key;
+            darkBrushes[key]=dialog.Resources[key];
+            lightBrushes[key]=converter.ConvertFromString(entry.Value);
+        }
+        Action<bool> apply=delegate(bool enabled) {
+            foreach(var brush in enabled?lightBrushes:darkBrushes)
+                dialog.Resources[brush.Key]=brush.Value;
+        };
+        var initial=args.Contains("--system-theme")?system:args.Contains("--light")?light:dark;
+        initial.IsChecked=true;
+        apply(initial==system?SystemLight():initial==light);
+        RoutedEventHandler changed=delegate {
+            bool follow=system.IsChecked==true;
+            apply(follow?SystemLight():light.IsChecked==true);
+            Emit(follow?"theme=system":light.IsChecked==true?"theme=light":"theme=dark");
+        };
+        system.Checked+=changed;
+        light.Checked+=changed;
+        dark.Checked+=changed;
+        dialog.SourceInitialized+=delegate {
+            var source=(System.Windows.Interop.HwndSource)PresentationSource.FromVisual(dialog);
+            source.AddHook(delegate(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled) {
+                const int WM_SETTINGCHANGE=0x1A, WM_THEMECHANGED=0x31A;
+                if((message==WM_SETTINGCHANGE || message==WM_THEMECHANGED) && system.IsChecked==true)
+                    apply(SystemLight());
+                return IntPtr.Zero;
+            });
+        };
+    }
     // Notify the native owner after flushing. Only the pipe carries settings data.
     const uint SettingsReady=0x8002;
+    const int PassThroughChanged=0x8003;
     static IntPtr nativeOwner;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern int GetWindowLongW(IntPtr window,int index);
+    static void ConfigurePassThrough(Window dialog) {
+        if(nativeOwner==IntPtr.Zero) {
+            ((FrameworkElement)dialog.FindName("PassThroughSection")).Visibility=Visibility.Collapsed;
+            return;
+        }
+        var toggle=(CheckBox)dialog.FindName("PassThrough");
+        bool syncing=false;
+        Action sync=delegate {
+            const int GWL_EXSTYLE=-20, WS_EX_TRANSPARENT=0x20;
+            syncing=true;
+            toggle.IsChecked=(GetWindowLongW(nativeOwner,GWL_EXSTYLE)&WS_EX_TRANSPARENT)!=0;
+            syncing=false;
+        };
+        // Updating IsChecked from the tray must not send a second user command.
+        RoutedEventHandler changed=delegate {
+            if(!syncing) Emit(toggle.IsChecked==true?"pass=on":"pass=off");
+        };
+        toggle.Checked+=changed;
+        toggle.Unchecked+=changed;
+        dialog.SourceInitialized+=delegate {
+            var source=(System.Windows.Interop.HwndSource)PresentationSource.FromVisual(dialog);
+            source.AddHook(delegate(IntPtr hwnd,int message,IntPtr w,IntPtr l,ref bool handled) {
+                if(message==PassThroughChanged) sync();
+                return IntPtr.Zero;
+            });
+            sync();
+        };
+        dialog.Activated+=delegate {sync();};
+    }
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     static extern bool PostMessageW(IntPtr window,uint message,IntPtr wParam,IntPtr lParam);
     const string TransparencyKey="transparency=";
@@ -85,6 +173,8 @@ static class Settings {
             Window dialog;
             using(var stream=typeof(Settings).Assembly.GetManifestResourceStream("Settings.xaml"))
                 dialog=(Window)System.Windows.Markup.XamlReader.Load(stream);
+            ConfigureTheme(dialog,args);
+            ConfigurePassThrough(dialog);
             var owner=new System.Windows.Interop.WindowInteropHelper(dialog);
             owner.Owner=new IntPtr(long.Parse(args[2]));
             parent.EnableRaisingEvents=true;
@@ -97,7 +187,7 @@ static class Settings {
                   </Border>
                   <ControlTemplate.Triggers>
                     <Trigger Property='IsMouseOver' Value='True'>
-                      <Setter TargetName='HitArea' Property='Background' Value='#444444'/>
+                      <Setter TargetName='HitArea' Property='Background' Value='{DynamicResource MeterHover}'/>
                     </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>");
@@ -124,7 +214,8 @@ static class Settings {
             updateCount();
             var sources=(StackPanel)dialog.FindName("Sources");
             foreach(string source in Meter.Sources) {
-                var item=new CheckBox {Content=source,IsChecked=states.Contains(source),Tag=hints[source]};
+                var item=new CheckBox {Content=source,IsChecked=states.Contains(source),ToolTip=hints[source]};
+                System.Windows.Automation.AutomationProperties.SetHelpText(item,hints[source]);
                 RoutedEventHandler changed=delegate {
                     if(item.IsChecked==true) states.Add(source);
                     else states.Remove(source);

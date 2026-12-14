@@ -17,15 +17,39 @@
 #include "activity.h"
 
 namespace {
-constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2;
+constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3;
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
 enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy};
-enum Action {Settings=1, Refresh, Hide, Exit};
-constexpr COLORREF bg=RGB(28,28,28),card=RGB(43,43,43),muted=RGB(179,179,179),
-    white=RGB(227,227,227),bright=RGB(255,255,255),gray=RGB(213,213,213);
-constexpr int header=24,footer=38,ringRadius=40;
+enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget};
+struct Palette {
+    COLORREF background,card,muted,text,strong,accent,warning,critical,rail,button,group,error;
+};
+constexpr Palette darkPalette{
+    RGB(28,28,28),RGB(43,43,43),RGB(179,179,179),RGB(227,227,227),RGB(255,255,255),
+    RGB(213,213,213),RGB(255,208,138),RGB(255,153,153),RGB(80,80,80),RGB(65,65,65),
+    RGB(203,203,203),RGB(255,175,131)};
+constexpr Palette lightPalette{
+    RGB(242,244,247),RGB(255,255,255),RGB(83,94,111),RGB(30,39,54),RGB(12,19,32),
+    RGB(47,65,88),RGB(151,81,0),RGB(185,32,47),RGB(209,216,226),RGB(232,237,244),
+    RGB(62,76,95),RGB(168,54,18)};
+enum class Theme {System,Light,Dark};
+Theme theme=Theme::Dark;
+bool light=false;
+bool systemLight() {
+    DWORD value=0,size=sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER,LR"(Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)",
+        L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&value,&size)==ERROR_SUCCESS && value!=0;
+}
+void applyTheme(Theme choice) {
+    theme=choice;
+    light=choice==Theme::System?systemLight():choice==Theme::Light;
+}
+const Palette& colors() {return light?lightPalette:darkPalette;}
+constexpr int ringRadius=40;
+int header=24,footer=38;
+bool compactMini=false;
 HWND win,tip;
 NOTIFYICONDATAW tray{};
 TOOLINFOW tipInfo{};
@@ -39,6 +63,7 @@ int unit(int n) {return MulDiv(n,96,dpi);}
 int transparency=0;
 enum View {Full,Mini,Simple};
 View view=Full;
+View beforePass=Full;
 int firstRing=0,ringLimit=0,wheelDelta=0;
 bool used=false,sliding=false,testing=false;
 int startX=INT_MIN,startY=INT_MIN;
@@ -56,12 +81,12 @@ bool single=false;
 constexpr size_t noSource=std::tuple_size<decltype(sources)>::value;
 size_t browsing=noSource;
 size_t visibleSource() {
-    if(browsing<sources.size() && sources[browsing].selected) return browsing;
+    if(!compactMini && browsing<sources.size() && sources[browsing].selected) return browsing;
     for(auto i:order) if(sources[i].selected) return i;
     return noSource;
 }
 bool shown(size_t i) {
-    return sources[i].selected && (!single || i==visibleSource());
+    return sources[i].selected && ((!single && !compactMini) || i==visibleSource());
 }
 size_t adjacent(int step) {
     auto start=std::find(order.begin(),order.end(),visibleSource());
@@ -171,6 +196,8 @@ bool readBytes(const wstring& path,std::optional<std::string>& result) {
 }
 void loadConfig() {
     configReadable=readBytes(config,savedConfig);
+    // Legacy files omitted the theme entry for a fixed dark palette.
+    applyTheme(configReadable && !savedConfig?Theme::System:Theme::Dark);
     if(!configReadable || !savedConfig) {sources[0].selected=sources[1].selected=true;return;}
     const auto& bytes=*savedConfig;
     auto text=decodeUtf8(bytes);
@@ -186,6 +213,8 @@ void loadConfig() {
     for(auto& line:lines) {
         if(!line.empty() && line.back()==L'\r') line.pop_back();
         if(line==L"single") single=true;
+        if(line==L"light") applyTheme(Theme::Light);
+        if(line==L"theme=system") applyTheme(Theme::System);
         if(line==L"mini") view=Mini;
         if(line==L"simple") view=Simple;
         if(line==L"used") used=true;
@@ -240,8 +269,11 @@ bool writeConfig() {
         }
     }
     if(single) fputs("single\r\n",file);
-    if(view==Mini) fputs("mini\r\n",file);
-    if(view==Simple) fputs("simple\r\n",file);
+    if(theme==Theme::Light) fputs("light\r\n",file);
+    if(theme==Theme::System) fputs("theme=system\r\n",file);
+    auto savedView=compactMini?beforePass:view;
+    if(savedView==Mini) fputs("mini\r\n",file);
+    if(savedView==Simple) fputs("simple\r\n",file);
     if(used) fputs("used\r\n",file);
     bool ok=!ferror(file);
     std::optional<std::string> replacement,currentBytes;
@@ -329,21 +361,23 @@ void box(int x,int y,int w,int h,COLORREF color,int radius=0) {
     if(radius) RoundRect(dc,r.left,r.top,r.right+1,r.bottom+1,px(radius*2),px(radius*2));
     else FillRect(dc,&r,(HBRUSH)GetStockObject(DC_BRUSH));
 }
-void label(const wchar_t* s,int x,int y,int w,int h,int font=1,COLORREF color=white,UINT align=DT_LEFT) {
+void label(const wchar_t* s,int x,int y,int w,int h,int font=1,COLORREF color=colors().text,UINT align=DT_LEFT) {
     RECT r{px(x),px(y),px(x+w),px(y+h)};
     SelectObject(buffer.dc,fonts[font]);
     SetTextColor(buffer.dc,color);
     DrawTextW(buffer.dc,s,-1,&r,DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS|align);
 }
+bool pairedMini() {return view==Mini && !compactMini;}
+int rowHeight(const Row& row) {return compactMini && row.left>=0?24:16;}
 int cardSize(const Source& source) {
     int h=(view==Mini?31:39)+(source.error.empty()?0:16);
     wstring group;
     for(size_t j=0;j<source.rows.size();j++) {
         const auto& r=source.rows[j];
-        if(view==Mini && source.paired(j)) ++j;
+        if(pairedMini() && source.paired(j)) ++j;
         if(group!=r.group && !r.group.empty()) h+=22;
         group=r.group;
-        if(!source.folded(group)) h+=view==Mini?19:23;
+        if(compactMini || !source.folded(group)) h+=rowHeight(r)+(view==Mini?3:7);
     }
     return h;
 }
@@ -354,7 +388,13 @@ int contentHeight() {
     for(auto i:order) if(shown(i)) total+=7+cardSize(sources[i]);
     return total?total:35;
 }
+bool clickThrough() {
+    return (GetWindowLongPtrW(win,GWL_EXSTYLE)&WS_EX_TRANSPARENT)!=0;
+}
 void layout(bool first=false) {
+    compactMini=view==Mini && clickThrough();
+    header=compactMini?0:24;
+    footer=compactMini?7:38;
     lines.clear();hits.clear();
     RECT old;
     GetWindowRect(win,&old);
@@ -399,26 +439,27 @@ void percent(wchar_t (&value)[24],double n) {
 void paintValue(const Line& l) {
     const Row& r=*l.row;
     double n=r.left*(1-weight)+(100-r.left)*weight;
-    auto color=r.left<=10?RGB(255,153,153):r.left<=30?RGB(255,208,138):gray;
-    if(view!=Mini) {
-        int len=width-237;
-        box(73,l.y,len,16,card);
-        box(73,l.y+6,len,5,RGB(80,80,80),3);
-        box(73,l.y+6,int(std::round(len*n/100)),5,color,3);
+    auto color=r.left<=10?colors().critical:r.left<=30?colors().warning:colors().accent;
+    if(!pairedMini()) {
+        int x=compactMini?25:73, len=compactMini?width-50:width-237;
+        int y=l.y+(compactMini?18:6), h=compactMini?4:5;
+        if(!compactMini) box(x,l.y,len,16,colors().card);
+        box(x,y,len,h,colors().rail,3);
+        box(x,y,int(std::round(len*n/100)),h,color,3);
     }
     wchar_t value[24];
     percent(value,n);
-    if(view==Mini) {
-        box(l.x+37,l.y,56,16,card);
-        label(value,l.x+37,l.y,56,16,8,r.left<=30?color:bright);
+    if(pairedMini()) {
+        box(l.x+37,l.y,56,16,colors().card);
+        label(value,l.x+37,l.y,56,16,8,r.left<=30?color:colors().strong);
         return;
     }
-    box(width-81,l.y,56,16,card);
-    label(value,width-81,l.y,56,16,2,r.left<=30?color:bright,DT_RIGHT);
+    box(width-81,l.y,56,16,colors().card);
+    label(value,width-81,l.y,56,16,2,r.left<=30?color:colors().strong,DT_RIGHT);
 }
 constexpr int track=86;
 int trackLeft() {return width-134;}
-bool aiArrows() {return single && adjacent(1)!=noSource;}
+bool aiArrows() {return !compactMini && single && adjacent(1)!=noSource;}
 time_t displayedQuery() {
     if(!single) return lastQuery;
     auto i=visibleSource();
@@ -456,19 +497,24 @@ wstring refreshHint(time_t now) {
 }
 void paintTrack(time_t now) {
     int next=upcoming(now),left=trackLeft(),y=height-15;
-    box(left,y,track,3,RGB(78,78,78));
-    if(next>=0 && !trackBusy()) box(left,y,plans[next].remaining(now,track),3,gray);
+    box(left,y,track,3,colors().rail);
+    if(next>=0 && !trackBusy()) box(left,y,plans[next].remaining(now,track),3,colors().accent);
 }
 // The middle and background stay fixed. Only the antialiased stroke changes.
-constexpr COLORREF ringPalette[]={RGB(73,73,73),gray,RGB(255,208,138),RGB(255,153,153)};
+auto ringColors() {
+    return std::array<COLORREF,4>{light?colors().rail:RGB(73,73,73),colors().accent,colors().warning,colors().critical};
+}
 void drawRing(int cx,int cy,double fill,int tone) {
-    struct StrokePixel {int offset;double angle;DWORD colors[std::size(ringPalette)];};
+    auto ringPalette=ringColors();
+    struct StrokePixel {int offset;double angle;DWORD colors[std::tuple_size<decltype(ringPalette)>::value];};
     static vector<StrokePixel> stroke;
     static vector<DWORD> pixels;
     static int cachedDpi=0;
     constexpr double tau=6.283185307179586;
     int side=px(2*ringRadius);
-    if(cachedDpi!=dpi) {
+    static bool cachedLight=false;
+    if(cachedDpi!=dpi || cachedLight!=light) {
+        cachedLight=light;
         cachedDpi=dpi;
         stroke.clear();
         pixels.resize(side*side);
@@ -482,13 +528,13 @@ void drawRing(int cx,int cy,double fill,int tone) {
             double dx=x+.5-radius,dy=y+.5-radius,d=sqrt(dx*dx+dy*dy);
             int pos=y*side+x;
             if(d<inner-.5 || d>=radius+.5) {
-                pixels[pos]=dib(d<inner?card:bg);
+                pixels[pos]=dib(d<inner?colors().card:colors().background);
                 continue;
             }
             double angle=atan2(dx,-dy);
             StrokePixel point{pos,angle<0?angle+tau:angle,{}};
             for(size_t i=0;i<std::size(ringPalette);i++)
-                point.colors[i]=dib(blend(blend(card,ringPalette[i],d-inner+.5),bg,d-radius+.5));
+                point.colors[i]=dib(blend(blend(colors().card,ringPalette[i],d-inner+.5),colors().background,d-radius+.5));
             stroke.push_back(point);
         }
     }
@@ -532,9 +578,9 @@ void paintSimple() {
     ringLimit=max(0,int(items.size())-2);
     firstRing=std::clamp(firstRing,0,ringLimit);
     int cy=header+ringRadius+7;
-    if(items.empty()) label(L"⋯ → 설정에서 AI를 연결하세요",0,cy-12,width,24,1,muted,DT_CENTER);
-    if(!aiArrows() && firstRing) label(L"‹",0,cy-18,20,36,7,white,DT_CENTER);
-    if(!aiArrows() && firstRing<ringLimit) label(L"›",width-20,cy-18,20,36,7,white,DT_CENTER);
+    if(items.empty()) label(L"⋯ → 설정에서 AI를 연결하세요",0,cy-12,width,24,1,colors().muted,DT_CENTER);
+    if(!aiArrows() && firstRing) label(L"‹",0,cy-18,20,36,7,colors().text,DT_CENTER);
+    if(!aiArrows() && firstRing<ringLimit) label(L"›",width-20,cy-18,20,36,7,colors().text,DT_CENTER);
     for(int pos=0;pos<2 && firstRing+pos<int(items.size());pos++) {
         auto item=items[firstRing+pos];
         auto& source=sources[item.provider];
@@ -605,10 +651,10 @@ void paintSimple() {
             caption+=L" · 대기";
         }
         int tone=usage>=90?3:usage>=70?2:1;
-        auto color=ringPalette[tone];
+        auto color=ringColors()[tone];
         drawRing(cx,cy,fill,tone);
-        label(name.c_str(),cx-30,cy-24,60,14,6,white,DT_CENTER);
-        label(value.c_str(),cx-34,cy-11,68,21,value.size()>7?6:3,usage>=70?color:bright,DT_CENTER);
+        label(name.c_str(),cx-30,cy-24,60,14,6,colors().text,DT_CENTER);
+        label(value.c_str(),cx-34,cy-11,68,21,value.size()>7?6:3,usage>=70?color:colors().strong,DT_CENTER);
         if(!nextPeriod.empty()) {
             hits.push_back({{cx-30,cy+9,cx+30,cy+29},detail+L"\n클릭하면 "+nextPeriod+L" 기준으로 전환",
                             int(item.provider),group,nextPeriod});
@@ -616,7 +662,7 @@ void paintSimple() {
         } else if(periods.size()==1) {
             hits.push_back({{cx-30,cy+9,cx+30,cy+29},detail+L"\n제공되는 한도는 한 종류입니다."});
         }
-        label(caption.c_str(),cx-30,cy+10,60,14,6,nextPeriod.empty()?muted:white,DT_CENTER);
+        label(caption.c_str(),cx-30,cy+10,60,14,6,nextPeriod.empty()?colors().muted:colors().text,DT_CENTER);
         hits.push_back({{cx-ringRadius,cy-ringRadius,cx+ringRadius,cy+ringRadius},detail+L"\n클릭하여 자동 조회 간격 변경",int(item.provider)});
     }
 }
@@ -639,7 +685,7 @@ wstring opacityHint() {return L"위젯 투명도 "+to_wstring(transparency)+L"%"
 void paintRefresh() {
     int cy=height-21;
     if(current<0) {
-        label(L"↻",width-42,cy-13,30,26,4,canRefresh()?white:RGB(105,105,105),DT_CENTER);
+        label(L"↻",width-42,cy-13,30,26,4,canRefresh()?colors().text:light?RGB(137,147,160):RGB(105,105,105),DT_CENTER);
         return;
     }
     int step=int(GetTickCount64()/100%8);
@@ -653,9 +699,10 @@ void paintRefresh() {
 }
 // Reuse the worker's pipe timer and redraw only the spinner while polling.
 void spinRefresh() {
+    if(compactMini) return;
     if(current<0 || schedule.paused() || !buffer.dc || GetUpdateRect(win,nullptr,FALSE)) return;
     int left=width-38,top=height-32;
-    box(left,top,22,22,bg);
+    box(left,top,22,22,colors().background);
     paintRefresh();
     HDC dc=GetDC(win);
     BitBlt(dc,px(left),px(top),px(22),px(22),buffer.dc,px(left),px(top),SRCCOPY);
@@ -665,39 +712,42 @@ constexpr int scopeOffset=78,viewOffset=54,menuOffset=30;
 constexpr int metricStart=106;
 void paintHeader() {
     constexpr int top=0,button=24;
-    label(L"AI Meter Widget",12,top,94,button,6,muted);
-    label(used?L"사용률":L"잔여율",metricStart+4,top+2,34,button-2,11,white);
+    label(L"AI Meter Widget",12,top,94,button,6,colors().muted);
+    label(used?L"사용률":L"잔여율",metricStart+4,top+2,34,button-2,11,colors().text);
     label(L"⇄",metricStart+36,top,16,button,9);
     int x=width-scopeOffset+7,y=top+7;
     if(single) {
-        box(x,y,10,10,white,3);
-        box(x+2,y+2,6,6,bg,2);
+        box(x,y,10,10,colors().text,3);
+        box(x+2,y+2,6,6,colors().background,2);
     } else {
-        for(int dx:{0,6}) for(int dy:{0,6}) box(x+dx,y+dy,4,4,white,2);
+        for(int dx:{0,6}) for(int dy:{0,6}) box(x+dx,y+dy,4,4,colors().text,2);
     }
-    label(view==Simple?L"↗":view==Mini?L"◎":L"↙",width-viewOffset,top,button,button,10,white,DT_CENTER);
-    label(L"⋯",width-menuOffset,top,button,button,9,white,DT_CENTER);
+    label(view==Simple?L"↗":view==Mini?L"◎":L"↙",width-viewOffset,top,button,button,10,colors().text,DT_CENTER);
+    label(L"⋯",width-menuOffset,top,button,button,9,colors().text,DT_CENTER);
 }
-void paintContents() {
-    lines.clear();hits.clear();
-    box(0,0,width,height,bg);
+void paintControls(time_t now) {
     paintHeader();
     int bottom=height-21,rail=sliderLength();
-    box(21,bottom-1,rail,3,RGB(97,97,97),2);
-    box(17+rail*transparency/80,bottom-4,9,9,gray,5);
-    if(sliding) label((to_wstring(transparency)+L"%").c_str(),21,bottom+5,rail,14,6,white,DT_CENTER);
-    auto now=time(nullptr);
+    box(21,bottom-1,rail,3,light?colors().rail:RGB(97,97,97),2);
+    box(17+rail*transparency/80,bottom-4,9,9,colors().accent,5);
+    if(sliding) label((to_wstring(transparency)+L"%").c_str(),21,bottom+5,rail,14,6,colors().text,DT_CENTER);
     auto query=displayedQuery();
     auto stamp=query?localTime(query):L"--:--";
-    label(stamp.c_str(),trackLeft(),bottom-12,track,16,1,white,DT_LEFT);
+    label(stamp.c_str(),trackLeft(),bottom-12,track,16,1,colors().text,DT_LEFT);
     paintTrack(now);
     paintRefresh();
     if(aiArrows()) {
         int gutter=view==Simple?22:16;
         int center=header+(viewHeight+(view==Simple?0:7))/2;
-        label(L"‹",0,center-18,gutter,36,7,white,DT_CENTER);
-        label(L"›",width-gutter,center-18,gutter,36,7,white,DT_CENTER);
+        label(L"‹",0,center-18,gutter,36,7,colors().text,DT_CENTER);
+        label(L"›",width-gutter,center-18,gutter,36,7,colors().text,DT_CENTER);
     }
+}
+void paintContents() {
+    lines.clear();hits.clear();
+    box(0,0,width,height,colors().background);
+    auto now=time(nullptr);
+    if(!compactMini) paintControls(now);
     if(view==Simple) {paintSimple();return;}
     int saved=SaveDC(buffer.dc);
     IntersectClipRect(buffer.dc,0,px(header),px(width),px(header+viewHeight));
@@ -711,41 +761,54 @@ void paintContents() {
         y+=7;
         if(y>=bottomEdge) break;
         if(y+h<=header) {y+=h;continue;}
-        box(15,y,width-30,h,card,10);
+        box(15,y,width-30,h,colors().card,10);
         int top=y+(view==Mini?6:10);
         auto& plan=plans[i];
         if(visible(top,19)) {
             label(s.name.c_str(),25,top,108,19,view==Mini?2:3);
-            SIZE size{};
-            GetTextExtentPoint32W(buffer.dc,s.name.c_str(),int(s.name.size()),&size);
-            int x=32+unit(size.cx);
-            box(x,top,48,19,RGB(65,65,65),6);
-            label(L"⚙",x+2,top,16,19,5,white,DT_CENTER);
-            label((to_wstring(plan.minutes)+L"분").c_str(),x+18,top,27,19,6,white,DT_CENTER);
-            hits.push_back({{x,top,x+48,top+19},s.name+L" 자동 조회 간격",int(i)});
-            int right=width-25;
-            wstring status;
-            if(s.dataTime && lastQuery-s.dataTime>=180) status+=localTime(s.dataTime);
-            if(plan.idle(now)) status=L"대기";
-            auto state=queryState(i,now);
-            if(state) {
-                status=wstring(state)+L"…";
-                if(view==Mini && right-x-51<(current==int(i)?45:65)) status=L"…";
-            }
-            label(status.c_str(),x+51,top,right-x-51,19,0,muted,DT_RIGHT);
-            {
-                wstring detail=readingInfo(i);
-                if(plan.watching) detail+=(i==3 || i==4 || i==6)?L"  ·  로컬 활동 파일 감지 중":L"  ·  활동 감지 중";
-                else if(!testing) detail+=L"  ·  활동 감지 불가";
-                if(state) {detail+=L"  ·  ";detail+=state;}
-                else if(plan.idle(now)) detail+=L"  ·  30분 미사용으로 대기 중";
-                else if(plan.scheduled(now)) detail+=L"  ·  다음 조회 "+localTime(plan.next,true);
-                hits.push_back({{25,top,width-25,top+19},detail});
+            if(compactMini) {
+                auto state=queryState(i,now);
+                wstring status=state?wstring(state)+L"…":plan.idle(now)?L"대기":
+                    s.queried?localTime(s.queried):L"";
+                bool hasPercent=std::any_of(s.rows.begin(),s.rows.end(),[](const Row& row){return row.left>=0;});
+                int right=width-25;
+                if(hasPercent) {
+                    label(used?L"사용률":L"잔여율",right-56,top,56,19,0,colors().text,DT_RIGHT);
+                    right-=50;
+                }
+                label(status.c_str(),120,top,right-120,19,0,colors().muted,DT_RIGHT);
+            } else {
+                SIZE size{};
+                GetTextExtentPoint32W(buffer.dc,s.name.c_str(),int(s.name.size()),&size);
+                int x=32+unit(size.cx);
+                box(x,top,48,19,colors().button,6);
+                label(L"⚙",x+2,top,16,19,5,colors().text,DT_CENTER);
+                label((to_wstring(plan.minutes)+L"분").c_str(),x+18,top,27,19,6,colors().text,DT_CENTER);
+                hits.push_back({{x,top,x+48,top+19},s.name+L" 자동 조회 간격",int(i)});
+                int right=width-25;
+                wstring status;
+                if(s.dataTime && lastQuery-s.dataTime>=180) status+=localTime(s.dataTime);
+                if(plan.idle(now)) status=L"대기";
+                auto state=queryState(i,now);
+                if(state) {
+                    status=wstring(state)+L"…";
+                    if(view==Mini && right-x-51<(current==int(i)?45:65)) status=L"…";
+                }
+                label(status.c_str(),x+51,top,right-x-51,19,0,colors().muted,DT_RIGHT);
+                {
+                    wstring detail=readingInfo(i);
+                    if(plan.watching) detail+=(i==3 || i==4 || i==6)?L"  ·  로컬 활동 파일 감지 중":L"  ·  활동 감지 중";
+                    else if(!testing) detail+=L"  ·  활동 감지 불가";
+                    if(state) {detail+=L"  ·  ";detail+=state;}
+                    else if(plan.idle(now)) detail+=L"  ·  30분 미사용으로 대기 중";
+                    else if(plan.scheduled(now)) detail+=L"  ·  다음 조회 "+localTime(plan.next,true);
+                    hits.push_back({{25,top,width-25,top+19},detail});
+                }
             }
         }
         top+=19;
         if(!s.error.empty()) {
-            if(visible(top,16)) label((s.error+(s.rows.empty()?L"":L" · 이전 값")).c_str(),25,top,width-50,16,0,RGB(255,175,131));
+            if(visible(top,16)) label((s.error+(s.rows.empty()?L"":L" · 이전 값")).c_str(),25,top,width-50,16,0,colors().error);
             top+=16;
         }
         std::wstring_view group;
@@ -754,12 +817,14 @@ void paintContents() {
             const auto& r=s.rows[j];
             if(group!=r.group) {
                 group=r.group;
-                folded=s.folded(r.group);
+                folded=!compactMini && s.folded(r.group);
                 if(!group.empty()) {
                     if(visible(top+2,21)) {
-                        label(r.group.c_str(),25,top+6,width-72,16,view==Mini?0:1,RGB(203,203,203));
-                        label(folded?L"⌄":L"⌃",width-46,top+4,21,19,4,white,DT_CENTER);
-                        hits.push_back({{25,top+2,width-25,top+23},r.group+(folded?L" 펼치기":L" 접기"),int(i),r.group});
+                        label(r.group.c_str(),25,top+6,width-72,16,view==Mini?0:1,colors().group);
+                        if(!compactMini) {
+                            label(folded?L"⌄":L"⌃",width-46,top+4,21,19,4,colors().text,DT_CENTER);
+                            hits.push_back({{25,top+2,width-25,top+23},r.group+(folded?L" 펼치기":L" 접기"),int(i),r.group});
+                        }
                     }
                     top+=22;
                 }
@@ -767,15 +832,16 @@ void paintContents() {
             if(folded) continue;
             top+=view==Mini?3:7;
             if(top>=bottomEdge) break;
-            bool miniValue=view==Mini && r.left>=0;
+            bool miniValue=pairedMini() && r.left>=0;
             int count=miniValue && s.paired(j)?2:1;
-            if(top+16<=header) {j+=count-1;top+=16;continue;}
+            int rowH=rowHeight(r);
+            if(top+rowH<=header) {j+=count-1;top+=rowH;continue;}
             if(miniValue) {
                 for(int k=0;k<count;k++) {
                     const auto& item=s.rows[j+k];
                     int col=count==1?25:31+114*k;
-                    if(k) label(L"·",124,top,12,16,2,muted,DT_CENTER);
-                    label(item.label.c_str(),col,top,36,16,0,muted);
+                    if(k) label(L"·",124,top,12,16,2,colors().muted,DT_CENTER);
+                    label(item.label.c_str(),col,top,36,16,0,colors().muted);
                     lines.push_back({&item,top,{},plan.idle(now),col});
                     paintValue(lines.back());
                 }
@@ -783,19 +849,23 @@ void paintContents() {
                 top+=16;
                 continue;
             }
-            label(r.label.c_str(),25,top,46,16,view==Mini?0:1,muted);
-            if(r.left<0) label(r.amount.c_str(),76,top,width-101,16,view==Mini?8:2,bright,DT_RIGHT);
+            label(r.label.c_str(),25,top,46,16,view==Mini?0:1,colors().muted);
+            if(r.left<0) label(r.amount.c_str(),76,top,width-101,16,view==Mini?8:2,colors().strong,DT_RIGHT);
             else {
-                lines.push_back({&r,top,plan.idle(now)?L"—":until(r.reset,now),plan.idle(now)});
+                bool idle=!compactMini && plan.idle(now);
+                lines.push_back({&r,top,idle?L"—":until(r.reset,now),idle});
                 paintValue(lines.back());
-                if(view!=Mini) label(lines.back().countdown.c_str(),width-164,top,82,16,0,r.reset?white:muted,DT_RIGHT);
+                auto countdown=lines.back().countdown;
+                if(compactMini && r.reset>now) countdown+=L" 남음";
+                int left=compactMini?73:width-164;
+                label(countdown.c_str(),left,top,width-82-left,16,0,r.reset?colors().text:colors().muted,DT_RIGHT);
             }
-            top+=16;
+            top+=rowH;
         }
         y+=h;
     }
-    if(y==header) label(L"⋯ → 설정에서 AI를 연결하세요",16,header+7,width-32,20,1,muted);
-    if(maxScroll) box(width-(aiArrows()?20:10),header+scroll*(viewHeight-24)/maxScroll,3,24,muted,2);
+    if(y==header) label(compactMini?L"트레이 설정에서 AI를 연결하세요":L"⋯ → 설정에서 AI를 연결하세요",16,header+7,width-32,20,1,colors().muted);
+    if(maxScroll) box(width-(aiArrows()?20:10),header+scroll*(viewHeight-24)/maxScroll,3,24,colors().muted,2);
     RestoreDC(buffer.dc,saved);
 }
 
@@ -835,7 +905,7 @@ void animate() {
     HDC dc=GetDC(win);
     for(auto& l:lines) {
         paintValue(l);
-        int y=px(max(header,l.y)),end=px(min(header+viewHeight,l.y+16));
+        int y=px(max(header,l.y)),end=px(min(header+viewHeight,l.y+rowHeight(*l.row)));
         int x=px(view==Mini?25:73);
         BitBlt(dc,x,y,px(width-24)-x,end-y,buffer.dc,x,y,SRCCOPY);
     }
@@ -846,13 +916,13 @@ void armClock() {
     KillTimer(win,Clock);
     if(schedule.paused()) return;
     time_t now=time(nullptr),wait=LLONG_MAX;
-    int next=upcoming(now);
+    int next=compactMini?-1:upcoming(now);
     if(next>=0 && !trackBusy()) {
         auto& plan=plans[next];
         int period=plan.waking?12:60*plan.minutes;
         wait=plan.next-now-(plan.remaining(now,track)-1)*period/track;
     }
-    if(view!=Mini) for(auto& line:lines) {
+    if(!pairedMini()) for(auto& line:lines) {
         if(line.idle) continue;
         auto d=line.row->reset-now;
         if(d>0) wait=min(wait,d<60?d:d%(d>=86400?3600:60)+1);
@@ -1111,7 +1181,16 @@ void pauseOrResume() {
         else armPoll();
     }
 }
+void setPassThrough(bool enabled);
 void settingsChanged(const wstring& command) {
+    if(command==L"pass=on" || command==L"pass=off") {
+        setPassThrough(command==L"pass=on");
+        return;
+    }
+    if(command==L"theme=light" || command==L"theme=dark" || command==L"theme=system") {
+        applyTheme(command==L"theme=system"?Theme::System:command==L"theme=light"?Theme::Light:Theme::Dark);
+        invalidate();deferSave();return;
+    }
     if(command.find(L"transparency=")==0) {
         setOpacity(_wtoi(command.c_str()+13));deferSave();return;
     }
@@ -1223,10 +1302,22 @@ void readSettings() {
     applySettingsBatch();
     if(done) {flushSave();dialog.close();EnableWindow(win,TRUE);}
 }
+HWND settingsWindow() {
+    if(!dialog.process) return nullptr;
+    HWND popup=GetWindow(win,GW_ENABLEDPOPUP);
+    DWORD pid=0;
+    if(popup && popup!=win) GetWindowThreadProcessId(popup,&pid);
+    return pid && pid==GetProcessId(dialog.process)?popup:nullptr;
+}
 void openSettings() {
-    if(dialog.process) return;
+    if(dialog.process) {
+        if(auto window=settingsWindow()) SetForegroundWindow(window);
+        return;
+    }
     auto args=L"--settings "+to_wstring(GetCurrentProcessId())+L" "+to_wstring(INT_PTR(win))+L" --native";
     args+=L" transparency="+to_wstring(transparency);
+    if(theme==Theme::Light) args+=L" --light";
+    if(theme==Theme::System) args+=L" --system-theme";
     if(used) args+=L" used";
     for(auto& s:sources) if(s.selected) args+=L" \""+s.name+L"\"";
     if(dialog.start(helper,args)) {
@@ -1240,18 +1331,54 @@ void hide() {
 void restore() {
     schedule.hidden=false;ShowWindow(win,SW_SHOWNOACTIVATE);pauseOrResume();
 }
-void popup() {
+void setPassThrough(bool enabled) {
+    auto style=GetWindowLongPtrW(win,GWL_EXSTYLE);
+    if(bool(style&WS_EX_TRANSPARENT)!=enabled &&
+       SetWindowLongPtrW(win,GWL_EXSTYLE,style^WS_EX_TRANSPARENT)) {
+        if(tip) SendMessageW(tip,TTM_ACTIVATE,!enabled,0);
+        if(enabled) {
+            beforePass=view;
+            view=Mini;
+        } else view=beforePass;
+        scroll=0;
+        layout();
+        UpdateWindow(win);
+        if(activeMenu) CheckMenuItem(activeMenu,TogglePassThrough,MF_BYCOMMAND|(enabled?MF_CHECKED:MF_UNCHECKED));
+    }
+    if(auto window=settingsWindow()) PostMessageW(window,PassThroughChanged,0,0);
+}
+HMENU widgetMenu(bool fromTray) {
     auto menu=CreatePopupMenu();
     AppendMenuW(menu,MF_STRING,Settings,L"설정");
-    AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
-    AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
+    if(fromTray) {
+        AppendMenuW(menu,MF_STRING|(clickThrough()?MF_CHECKED:MF_UNCHECKED),TogglePassThrough,L"클릭 투과 모드");
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    } else {
+        AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
+    }
+    if(schedule.hidden) AppendMenuW(menu,MF_STRING,ShowWidget,L"위젯 표시");
+    else AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
+    return menu;
+}
+void popup(bool fromTray=false) {
+    if(activeMenu || (!fromTray && !IsWindowEnabled(win))) return;
+    // The modal settings window normally disables its owner. The tray menu
+    // needs an enabled owner for foreground activation and keyboard input.
+    bool modal=fromTray && !IsWindowEnabled(win);
+    if(modal) EnableWindow(win,TRUE);
+    auto menu=widgetMenu(fromTray);
     POINT pt;GetCursorPos(&pt);
     SetForegroundWindow(win);
     activeMenu=menu;
     int chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pt.x,pt.y,0,win,nullptr);
     activeMenu=nullptr;
     DestroyMenu(menu);
+    if(modal && dialog.process) {
+        EnableWindow(win,FALSE);
+        if(auto window=settingsWindow()) SetForegroundWindow(window);
+    }
+    if(fromTray) PostMessageW(win,WM_NULL,0,0);
     if(chosen) SendMessageW(win,WM_COMMAND,chosen,0);
 }
 wstring hint(int x,int y) {
@@ -1401,6 +1528,13 @@ void click(int x,int y,bool twice) {
 LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     if(message==taskbarCreated && taskbarCreated) {Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
     switch(message) {
+    case WM_SETTINGCHANGE:
+    case WM_THEMECHANGED:
+        if(theme==Theme::System) {
+            applyTheme(theme);
+            InvalidateRect(hwnd,nullptr,FALSE);
+        }
+        break;
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{
         PAINTSTRUCT ps;
@@ -1451,6 +1585,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         if(wp==Clock) {
             KillTimer(win,Clock);
             if(schedule.paused()) return 0;
+            if(compactMini) {invalidate();return 0;}
             auto now=time(nullptr);
             if(!buffer.dc || GetUpdateRect(win,nullptr,FALSE)) {invalidate();return 0;}
             if(view!=Mini) for(auto& l:lines) {
@@ -1479,10 +1614,13 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         case Settings:openSettings();break;
         case Refresh:beginPoll();break;
         case Hide:hide();break;
+        case ShowWidget:restore();break;
+        case TogglePassThrough:setPassThrough(!clickThrough());break;
         case Exit:DestroyWindow(hwnd);break;
         }
         return 0;
     case WM_KEYDOWN:
+        if(clickThrough()) return 0;
         if(wp==VK_F5 && !(lp&(1L<<30))) beginPoll();
         if(wp==VK_LEFT || wp==VK_RIGHT) {
             int step=wp==VK_LEFT?-1:1;
@@ -1510,6 +1648,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case WM_RBUTTONUP:popup();return 0;
     case WM_MOUSEHWHEEL:
     case WM_MOUSEWHEEL:
+        if(clickThrough()) return 0;
         if(view==Simple) {
             wheelDelta+=(message==WM_MOUSEHWHEEL?1:-1)*GET_WHEEL_DELTA_WPARAM(wp);
             shiftRings(wheelDelta/WHEEL_DELTA);
@@ -1522,7 +1661,8 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case WM_EXITSIZEMOVE:layout();save();return 0;
     case WM_DISPLAYCHANGE:if(win) layout();return 0;
     case Tray:
-        if(lp==WM_LBUTTONUP || lp==WM_RBUTTONUP) restore();
+        if(lp==WM_LBUTTONUP) restore();
+        else if(lp==WM_RBUTTONUP) popup(true);
         return 0;
     case WM_ENDSESSION:
         if(wp) flushSave();
@@ -1537,6 +1677,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     return DefWindowProcW(hwnd,message,wp,lp);
 }
 void sample() {
+    applyTheme(Theme::Dark);
     for(auto& s:sources) s.selected=false;
     for(auto& s:sources) {s.collapsed.clear();s.periods.clear();}
     order={0,1,2,3,4,5,6};

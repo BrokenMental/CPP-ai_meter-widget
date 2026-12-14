@@ -2,14 +2,16 @@ param([string]$OutDir='bin')
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $previewDir=(New-Item -ItemType Directory -Force (Join-Path $OutDir 'build\previews')).FullName
-Add-Type -AssemblyName System.Drawing,UIAutomationClient
+Add-Type -AssemblyName System.Drawing,UIAutomationClient,UIAutomationTypes
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class MeterWindow {
+ [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr w,int index);
  [DllImport("user32.dll", EntryPoint="GetClassLongPtrW")] public static extern IntPtr GetClassLongPtr(IntPtr w,int index);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
  [DllImport("user32.dll")] public static extern uint GetMenuItemID(IntPtr menu,int pos);
+ [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr menu,uint id,uint flags);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w,out System.Drawing.Rectangle rect);
@@ -22,6 +24,45 @@ public static class MeterWindow {
 function Send-MeterEvent([int]$Message,[int]$Code=0,[int]$Value=0) {
     [void][MeterWindow]::SendMessage($handle,$Message,[IntPtr]$Code,[IntPtr]$Value)
 }
+$scope=[System.Windows.Automation.TreeScope]::Descendants
+$byId=[System.Windows.Automation.AutomationElement]::AutomationIdProperty
+function Open-MeterSettings {
+    Send-MeterEvent 0x111 1
+    $parent=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
+    $child=$null
+    $ready=[System.Windows.Automation.PropertyCondition]::new($byId,'Transparency')
+    for($i=0;$i -lt 50;$i++){
+        Start-Sleep -Milliseconds 120
+        if(!$child){
+            $child=Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$p.Id+" AND Name='AiMeterWidget.Forms.exe'")
+            if(!$child){continue}
+            $cond=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$child.ProcessId)
+        }
+        $window=$parent.FindFirst($scope,$cond)
+        if(!$window){$window=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$cond)}
+        if($window -and $window.FindFirst($scope,$ready)){return $window}
+    }
+    throw 'Settings window failed to become ready'
+}
+function Switch-MeterTheme([string]$Before,[string]$After){
+    $dialog=Open-MeterSettings
+    try {
+        $options=@{}
+        foreach($name in 'System','Light','Dark'){
+            $theme=$dialog.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,($name+'Theme')))
+            if(!$theme -or $theme.Current.IsOffscreen){throw "Missing theme $name"}
+            $options[$name]=$theme.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+        }
+        if(!$options[$Before].Current.IsSelected){throw "Expected initial theme $Before"}
+        $options[$After].Select()
+        Start-Sleep -Milliseconds 250
+        if(!$options[$After].Current.IsSelected -or $options[$Before].Current.IsSelected){throw 'Theme switch failed'}
+    } finally {
+        $dialog.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+        for($i=0;$i -lt 50 -and ![MeterWindow]::IsWindowEnabled($handle);$i++){Start-Sleep -Milliseconds 100}
+        if(![MeterWindow]::IsWindowEnabled($handle)){throw 'Previous settings window still open'}
+    }
+}
 function Save-MeterPreview([string]$Name) {
     $rect=[Drawing.Rectangle]::Empty
     [void][MeterWindow]::GetClientRect($handle,[ref]$rect)
@@ -31,6 +72,13 @@ function Save-MeterPreview([string]$Name) {
     try {if(![MeterWindow]::PrintWindow($handle,$dc,3)){throw 'PrintWindow failed'}}
     finally {$graphics.ReleaseHdc($dc);$graphics.Dispose()}
     $image.Save("$previewDir\$Name.png",[Drawing.Imaging.ImageFormat]::Png)
+    if($Name -in 'native-mini-single','native-mini-back'){
+        # The live refresh progress bar in the footer advances between captures.
+        $region=[Drawing.Rectangle]::new(0,0,$rect.Width,($rect.Height-[int](38*$rect.Width/260)))
+        $body=$image.Clone($region,$image.PixelFormat)
+        try {$body.Save("$previewDir\$Name-body.png",[Drawing.Imaging.ImageFormat]::Png)}
+        finally {$body.Dispose()}
+    }
     if($Name -in 'native-single','native-next','native-prev'){
         # Only the content should change when browsing providers.
         $top=[int](24*$rect.Width/240)
@@ -44,6 +92,11 @@ function Save-MeterPreview([string]$Name) {
     }
     $bg=$image.GetPixel(10,10)
     $image.Dispose()
+    if($Name.EndsWith('-light') -and $bg.R -lt 220){throw 'Expected light theme'}
+    if($Name -eq 'native-system'){
+        $appsLight=[Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize','AppsUseLightTheme',0)
+        if(($bg.R -ge 220) -ne [bool]$appsLight){throw 'Windows app color mismatch'}
+    }
     if($bg.R -eq 0){throw 'Empty preview image'}
     return $rect.Width
 }
@@ -69,6 +122,19 @@ try {
         $bitmap.Save("$previewDir\native-tray.png",[Drawing.Imaging.ImageFormat]::Png)
     } finally {$bitmap.Dispose()}
     $full=Save-MeterPreview 'native-full'
+    Send-MeterEvent 0x111 5
+    Switch-MeterTheme Dark System
+    Send-MeterEvent 0x1A
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-system' | Out-Null
+    Switch-MeterTheme System Light
+    Start-Sleep -Milliseconds 200
+    $passWidth=Save-MeterPreview 'native-pass-light'
+    if([Math]::Abs($passWidth-260*$full/316) -gt 1){throw 'Full to compact'}
+    Send-MeterEvent 0x111 5
+    Start-Sleep -Milliseconds 200
+    if((Save-MeterPreview 'native-full-light') -ne $full){throw 'Full restore'}
+    Switch-MeterTheme Light Dark
     $bounds=[Drawing.Rectangle]::Empty
     [void][MeterWindow]::GetClientRect($handle,[ref]$bounds)
     $sliderY=($bounds.Height-[int](21*$full/316))*65536
@@ -106,6 +172,16 @@ try {
     Send-MeterEvent 0x201 1 ([int](252*$mini/260)+65536*[int](54*$mini/260))
     Start-Sleep -Milliseconds 150
     Save-MeterPreview 'native-mini-single' | Out-Null
+    Send-MeterEvent 0x111 5
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-mini-pass' | Out-Null
+    $compact=[Drawing.Rectangle]::Empty
+    [void][MeterWindow]::GetClientRect($handle,[ref]$compact)
+    if([Math]::Abs($compact.Height-72*$mini/260) -gt 1){throw 'Mini pass-through height'}
+    Send-MeterEvent 0x111 5
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-mini-back' | Out-Null
+    if((Get-FileHash "$previewDir\native-mini-single-body.png").Hash -ne (Get-FileHash "$previewDir\native-mini-back-body.png").Hash){throw 'Mini restore'}
     Send-MeterEvent 0x201 1 $miniScope
     $metricPoint=[int](119*$mini/260)+65536*[int](12*$mini/260)
     Send-MeterEvent 0x201 1 $metricPoint
@@ -127,6 +203,16 @@ try {
     Send-MeterEvent 0x100 77
     Start-Sleep -Milliseconds 250
     $simple=Save-MeterPreview 'native-simple-remaining'
+    Switch-MeterTheme Dark Light
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-simple-light' | Out-Null
+    Send-MeterEvent 0x111 5
+    Start-Sleep -Milliseconds 200
+    if((Save-MeterPreview 'native-simple-pass') -ne $passWidth){throw 'Simple to compact'}
+    Send-MeterEvent 0x111 5
+    Switch-MeterTheme Light Dark
+    Start-Sleep -Milliseconds 200
+    if((Save-MeterPreview 'native-simple-back') -ne $simple){throw 'Simple restore'}
     Send-MeterEvent 0x201 1 ([int](119*$simple/240)+65536*[int](12*$simple/240))
     Start-Sleep -Milliseconds 200
     Save-MeterPreview 'native-simple' | Out-Null
@@ -171,17 +257,31 @@ try {
     Send-MeterEvent 0x8001 0 0x202
     if(![MeterWindow]::IsWindowVisible($handle)){throw 'Restore'}
     Send-MeterEvent 0x100 39
-    Send-MeterEvent 0x111 1
-    Start-Sleep -Milliseconds 1800
-    $child=Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$p.Id+" AND Name='AiMeterWidget.Forms.exe'")
-    if(!$child){throw 'Settings not running'}
-    $parent=[System.Windows.Automation.AutomationElement]::FromHandle($handle)
-    $cond=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$child.ProcessId)
-    $scope=[System.Windows.Automation.TreeScope]::Descendants
-    $window=$parent.FindFirst($scope,$cond)
-    if(!$window){$window=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$cond)}
-    if(!$window){throw 'Settings UI'}
-    $byId=[System.Windows.Automation.AutomationElement]::AutomationIdProperty
+    Send-MeterEvent 0x111 5
+    if(!([MeterWindow]::GetWindowLongW($handle,-20) -band 0x20)){throw 'Click through off'}
+    Switch-MeterTheme Dark Light
+    $window=Open-MeterSettings
+    $pass=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'PassThrough'))
+    $toggle=$pass.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if([int]$toggle.Current.ToggleState -ne 1){throw 'Settings missed initial pass-through state'}
+    $toggle.Toggle()
+    Start-Sleep -Milliseconds 300
+    if([MeterWindow]::GetWindowLongW($handle,-20) -band 0x20){throw 'Settings did not disable pass-through'}
+    [void][MeterWindow]::PostMessage($handle,0x8001,[IntPtr]::Zero,[IntPtr]0x205)
+    Start-Sleep -Milliseconds 350
+    $menu=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$menuCondition)
+    if(!$menu){throw 'Tray menu unavailable while settings open'}
+    $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
+    if([MeterWindow]::GetMenuState($items,5,0) -band 8){throw 'Tray checkmark out of sync'}
+    # Dispatch the menu's actual command without moving the user's pointer.
+    $command=[MeterWindow]::GetMenuItemID($items,1)
+    if($command -ne 5){throw 'Missing tray pass-through action'}
+    Send-MeterEvent 0x1F
+    Start-Sleep -Milliseconds 150
+    Send-MeterEvent 0x111 $command
+    Start-Sleep -Milliseconds 400
+    if([int]$toggle.Current.ToggleState -ne 1 -or !([MeterWindow]::GetWindowLongW($handle,-20) -band 0x20)){throw 'Tray did not update settings'}
+    if([MeterWindow]::IsWindowEnabled($handle)){throw 'Dialog owner no longer disabled'}
     $slider=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'Transparency'))
     $percent=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'TransparencyValue'))
     $range=$slider.GetCurrentPattern([System.Windows.Automation.RangeValuePattern]::Pattern)
@@ -194,11 +294,29 @@ try {
     if(![MeterWindow]::GetLayeredWindowAttributes($handle,[ref]$color,[ref]$alpha,[ref]$flags) -or
         $alpha -ne 153 -or $percent.Current.Name -ne '40%'){throw "Transparency update $alpha"}
     $range.SetValue(0)
+    $list=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'SourceList'))
+    $count=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'Count'))
+    $scroll=$list.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+    if(!$scroll.Current.VerticallyScrollable -or [Math]::Abs($scroll.Current.VerticalViewSize-400/7) -gt 1){throw 'Expected four visible AI rows'}
+    $listTop=$list.Current.BoundingRectangle.Top
+    $scroll.SetScrollPercent(-1,100)
+    Start-Sleep -Milliseconds 250
+    $last=$list.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'GitHub Copilot'))
+    if(!$last -or $last.Current.IsOffscreen -or !$last.Current.HelpText -or $scroll.Current.VerticalScrollPercent -lt 99){throw 'Last AI row or help unavailable'}
+    if($list.Current.BoundingRectangle.Top -ne $listTop){throw 'AI scroll moved the settings page'}
+    $scroll.SetScrollPercent(-1,0)
+    Start-Sleep -Milliseconds 250
+    if($count.Current.Name -notlike '2 / 7*'){throw 'Initial AI count'}
     $item=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'Antigravity'))
     $item.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    Start-Sleep -Milliseconds 200
+    if($count.Current.Name -notlike '1 / 7*'){throw 'Updated AI count'}
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Start-Sleep -Milliseconds 700
     if(![MeterWindow]::IsWindowEnabled($handle)){throw 'Owner not enabled'}
+    if(!([MeterWindow]::GetWindowLongW($handle,-20) -band 0x20)){throw 'Settings reset click through'}
+    Send-MeterEvent 0x111 5
+    if([MeterWindow]::GetWindowLongW($handle,-20) -band 0x20){throw 'Click through still on'}
     $rect=[Drawing.Rectangle]::Empty
     [void][MeterWindow]::GetClientRect($handle,[ref]$rect)
     if($rect.Height -ge $mini){throw 'Settings did not reach widget'}

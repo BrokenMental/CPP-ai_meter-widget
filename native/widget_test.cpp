@@ -194,6 +194,25 @@ static void testPendingQueries() {
 }
 
 int main() {
+    win=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
+        0,0,100,100,nullptr,nullptr,nullptr,nullptr);
+    assert(win && !clickThrough());
+    auto original=GetWindowLongPtrW(win,GWL_EXSTYLE);
+    for(bool enabled:{false,true}) {
+        auto menu=widgetMenu(true);
+        assert(GetMenuItemID(menu,0)==Settings);
+        auto state=GetMenuState(menu,TogglePassThrough,MF_BYCOMMAND);
+        assert(state!=UINT(-1) && bool(state&MF_CHECKED)==enabled);
+        assert(GetMenuItemCount(menu)==5);
+        assert(GetMenuItemID(menu,3)==(schedule.hidden?ShowWidget:Hide));
+        DestroyMenu(menu);
+        proc(win,WM_COMMAND,TogglePassThrough,0);
+        assert(clickThrough()!=enabled);
+        assert(compactMini==!enabled && view==(enabled?Full:Mini));
+        schedule.hidden=!schedule.hidden;
+    }
+    assert(GetWindowLongPtrW(win,GWL_EXSTYLE)==original);
+    DestroyWindow(win);
     for(int size:{16,20,24,28,32,40,48,64,96,128,256}) {
         ICONINFO info{};
         assert(GetIconInfo(meterIcon(GetModuleHandleW(nullptr),size),&info));
@@ -233,13 +252,37 @@ int main() {
     for(int i=0;i<400;i++) sources[1].collapsed.insert(wstring(75,L'한')+to_wstring(i));
     auto expected=sources[1].collapsed;
     single=true;view=Simple; used=true;
+    dialog.bytes="theme=light\ntheme=dark\n";
+    applySettingsBatch();
+    proc(win,WM_SETTINGCHANGE,0,0);
+    assert(!light && theme==Theme::Dark);
+    settingsChanged(L"theme=light");
+    assert(light);
+    settingsChanged(L"pass=on");
+    settingsChanged(L"pass=on");
+    assert(view==Mini && compactMini);
     proc(win,WM_TIMER,SaveConfig,0);
+    settingsChanged(L"pass=off");
+    settingsChanged(L"pass=off");
+    assert(view==Simple && !compactMini);
+    applyTheme(Theme::Dark);
     assert(!pendingSave && GetFileAttributesExW(path,GetFileExInfoStandard,&attr) && attr.nFileSizeLow>65536);
     sources[5].periods.clear();
     sources[1].collapsed.clear();single=false;view=Full;used=false;transparency=0;
     loadConfig();
     assert(sources[5].periods.at(L"한도:1")==L"일간" && sources[5].periods.at(L"한도:2")==L"09:00");
-    assert(single && sources[1].collapsed==expected && view==Simple && used && transparency==80);
+    assert(light && single && sources[1].collapsed==expected && view==Simple && used && transparency==80);
+    proc(win,WM_THEMECHANGED,0,0);
+    assert(theme==Theme::Light && light);
+    settingsChanged(L"theme=system");
+    flushSave();
+    applyTheme(Theme::Dark);
+    loadConfig();
+    assert(theme==Theme::System && light==systemLight());
+    light=!systemLight();
+    proc(win,WM_SETTINGCHANGE,0,0);
+    assert(light==systemLight());
+    applyTheme(Theme::Dark);
     sources[1].collapsed.clear();
     assert(writeConfig() && writeConfig());
     auto external=_wfopen(path,L"ab");
@@ -289,6 +332,35 @@ int main() {
     assert(hint(42,header+121)!=hint(170,header+121));
     assert(lines.size()==5 && lines[1].y==lines[2].y);
     assert(hint(224,header+100)==L"Gemini Models 접기");
+    auto owner=win;
+    win=CreateWindowExW(WS_EX_LAYERED,L"STATIC",L"",WS_POPUP,0,0,1,1,nullptr,nullptr,nullptr,nullptr);
+    assert(win);
+    single=true;browsing=1;
+    setPassThrough(true);
+    paintAll();
+    assert(compactMini && !aiArrows() && header==0 && height==cardSize(sources[0])+14);
+    assert(lines.size()==1 && lines[0].row==&sources[0].rows[0] && hits.empty());
+    assert(lines[0].countdown.find(L"6일")!=wstring::npos);
+    auto barPixel=[](int x){return GetPixel(buffer.dc,px(x),px(lines[0].y+20));};
+    assert(barPixel(215)==colors().accent && barPixel(228)==colors().rail);
+    weight=1;
+    paintValue(lines[0]);
+    assert(barPixel(35)==colors().accent && barPixel(45)==colors().rail && barPixel(215)==colors().rail);
+    weight=0;
+    single=false;
+    assert(followActivity(1));
+    updateContent();
+    paintAll();
+    assert(shown(1) && !shown(0) && lines.size()==4 && hits.empty());
+    assert(lines[0].y+27==lines[1].y && lines[0].countdown.find(L"시간")!=wstring::npos);
+    assert(lines[1].countdown.find(L"5시간")!=wstring::npos && lines[2].countdown==L"—");
+    assert(lines.back().y+24<=viewHeight);
+    assert(followActivity(0));
+    setPassThrough(false);
+    assert(!compactMini && header==24 && footer==38 && shown(0) && shown(1));
+    DestroyWindow(win);
+    win=owner;
+    height=250;viewHeight=height-header-footer;
     int all=cardSize(sources[1]);
     sources[1].toggleGroup(L"Gemini Models");
     paintAll();

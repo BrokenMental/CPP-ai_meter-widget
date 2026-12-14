@@ -3,32 +3,48 @@
         Title="AI Meter Widget 설정" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
         Width="376" SizeToContent="Height" ResizeMode="NoResize" ShowInTaskbar="False"
         Topmost="True" WindowStartupLocation="CenterOwner" UseLayoutRounding="True"
-        FontFamily="Segoe UI, Malgun Gothic" FontSize="13" Foreground="#F2F2F2">
+        FontFamily="Segoe UI, Malgun Gothic" FontSize="13" Foreground="{DynamicResource MeterText}">
   <Window.Resources>
+    <SolidColorBrush x:Key="MeterText" Color="#F2F2F2"/>
+    <SolidColorBrush x:Key="MeterSecondary" Color="#ADADAD"/>
+    <SolidColorBrush x:Key="MeterRail" Color="#555555"/>
+    <SolidColorBrush x:Key="MeterKnob" Color="#D8D8D8"/>
+    <SolidColorBrush x:Key="MeterSelected" Color="#EEEEEE"/>
+    <SolidColorBrush x:Key="MeterContrast" Color="#191919"/>
+    <SolidColorBrush x:Key="MeterHover" Color="#373737"/>
+    <SolidColorBrush x:Key="MeterBorder" Color="#494949"/>
+    <SolidColorBrush x:Key="MeterPanel" Color="#292929"/>
+    <SolidColorBrush x:Key="MeterDivider" Color="#404040"/>
+    <SolidColorBrush x:Key="MeterInset" Color="#161616"/>
+    <SolidColorBrush x:Key="MeterSlider" Color="#626262"/>
+    <SolidColorBrush x:Key="MeterCaption" Color="#CCCCCC"/>
     <Style TargetType="CheckBox">
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Foreground" Value="#F3F3F3"/>
+      <Setter Property="Foreground" Value="{DynamicResource MeterText}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="CheckBox">
             <Border Name="Row" Padding="13,9" Background="Transparent" CornerRadius="8">
               <Grid>
-                <StackPanel Margin="0,0,48,0">
+                <StackPanel Margin="0,0,48,0" VerticalAlignment="Center">
                   <ContentPresenter/>
-                  <TextBlock Text="{TemplateBinding Tag}" Foreground="#ADADAD" FontSize="11" Margin="0,2,0,0"/>
+                  <TextBlock Name="Description" Text="{TemplateBinding Tag}" Foreground="{DynamicResource MeterSecondary}" FontSize="11" Margin="0,2,0,0"/>
                 </StackPanel>
-                <Border Name="Rail" HorizontalAlignment="Right" Width="34" Height="19" CornerRadius="10" Background="#555555">
-                  <Ellipse Name="Dot" Width="13" Height="13" Margin="3" Fill="#D8D8D8" HorizontalAlignment="Left"/>
+                <Border Name="Rail" HorizontalAlignment="Right" Width="34" Height="19" CornerRadius="10" Background="{DynamicResource MeterRail}">
+                  <Ellipse Name="Dot" Width="13" Height="13" Margin="3" Fill="{DynamicResource MeterKnob}" HorizontalAlignment="Left"/>
                 </Border>
               </Grid>
             </Border>
             <ControlTemplate.Triggers>
+              <Trigger Property="Tag" Value="{x:Null}">
+                <Setter TargetName="Description" Property="Visibility" Value="Collapsed"/>
+              </Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Rail" Property="Background" Value="#F5F5F5"/>
-                <Setter TargetName="Dot" Property="Fill" Value="#202020"/>
+                <Setter TargetName="Rail" Property="Background" Value="{DynamicResource MeterSelected}"/>
+                <Setter TargetName="Dot" Property="Fill" Value="{DynamicResource MeterContrast}"/>
                 <Setter TargetName="Dot" Property="HorizontalAlignment" Value="Right"/>
               </Trigger>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#373737"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource MeterHover}"/></Trigger>
               <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value=".55"/></Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -36,19 +52,20 @@
       </Setter>
     </Style>
     <Style TargetType="RadioButton">
+      <Setter Property="Padding" Value="13,6"/>
       <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Foreground" Value="#CCCCCC"/>
+      <Setter Property="Foreground" Value="{DynamicResource MeterCaption}"/>
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
-            <Border Name="Segment" Background="Transparent" CornerRadius="6" Padding="13,6">
+            <Border Name="Segment" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
               <ContentPresenter HorizontalAlignment="Center"/>
             </Border>
             <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Segment" Property="Background" Value="#393939"/></Trigger>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Segment" Property="Background" Value="{DynamicResource MeterHover}"/></Trigger>
               <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="Segment" Property="Background" Value="#EEEEEE"/>
-                <Setter Property="Foreground" Value="#191919"/>
+                <Setter TargetName="Segment" Property="Background" Value="{DynamicResource MeterSelected}"/>
+                <Setter Property="Foreground" Value="{DynamicResource MeterContrast}"/>
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -56,33 +73,51 @@
       </Setter>
     </Style>
   </Window.Resources>
-  <Border Background="#191919" BorderBrush="#494949" BorderThickness="1" CornerRadius="18" Padding="18,14,18,16">
+  <Border Background="{DynamicResource MeterContrast}" BorderBrush="{DynamicResource MeterBorder}" BorderThickness="1" CornerRadius="18" Padding="18,14,18,16">
     <DockPanel>
       <Grid Name="Header" DockPanel.Dock="Top" Background="Transparent" Margin="2,0,0,15">
         <StackPanel Orientation="Horizontal">
           <TextBlock Text="설정" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          <TextBlock Text="AI Meter Widget" Foreground="#A5A5A5" Margin="10,4,0,0" VerticalAlignment="Center"/>
+          <TextBlock Text="AI Meter Widget" Foreground="{DynamicResource MeterSecondary}" Margin="10,4,0,0" VerticalAlignment="Center"/>
         </StackPanel>
-        <Button Name="CloseButton" Content="×" FontSize="19" Width="30" Height="30" Cursor="Hand" Foreground="White"
+        <Button Name="CloseButton" Content="×" FontSize="19" Width="30" Height="30" Cursor="Hand" Foreground="{DynamicResource MeterText}"
                 HorizontalAlignment="Right" ToolTip="닫기" AutomationProperties.Name="닫기" IsCancel="True"/>
       </Grid>
-      <TextBlock DockPanel.Dock="Bottom" Text="변경 사항은 바로 저장됩니다" Foreground="#A9A9A9" FontSize="11" Margin="3,12,0,0"/>
+      <TextBlock DockPanel.Dock="Bottom" Text="변경 사항은 바로 저장됩니다" Foreground="{DynamicResource MeterSecondary}" FontSize="11" Margin="3,12,0,0"/>
       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
-          <Border Background="#292929" CornerRadius="12" Padding="3">
+          <Border Background="{DynamicResource MeterPanel}" CornerRadius="12" Padding="3">
             <StackPanel>
               <CheckBox Name="Startup" Content="Windows 시작 시 자동 실행" Tag="내 계정으로 로그인할 때 위젯 열기"/>
-              <Border Background="#404040" Height="1" Margin="13,1"/>
+              <StackPanel Name="ThemeSection">
+                <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
+                <DockPanel Margin="13,9">
+                  <TextBlock Text="테마" VerticalAlignment="Center"/>
+                  <Border HorizontalAlignment="Right" Background="{DynamicResource MeterInset}" CornerRadius="8" Padding="3">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton Name="SystemTheme" Content="PC 설정" Padding="9,6"
+                                   ToolTip="Windows 앱 색 모드에 따라 자동으로 변경됩니다."/>
+                      <RadioButton Name="LightTheme" Content="흰색" Padding="9,6"/>
+                      <RadioButton Name="DarkTheme" Content="검정" Padding="9,6"/>
+                    </StackPanel>
+                  </Border>
+                </DockPanel>
+              </StackPanel>
+              <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
               <Grid Margin="13,9">
                 <TextBlock Text="표시 기준" VerticalAlignment="Center"/>
-                <Border HorizontalAlignment="Right" CornerRadius="8" Padding="3" Background="#161616">
+                <Border HorizontalAlignment="Right" CornerRadius="8" Padding="3" Background="{DynamicResource MeterInset}">
                   <UniformGrid Rows="1">
                     <RadioButton Name="Remaining" Content="잔여율"/>
                     <RadioButton Name="Used" Content="사용률"/>
                   </UniformGrid>
                 </Border>
               </Grid>
-              <Border Background="#404040" Height="1" Margin="13,1"/>
+              <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
+              <StackPanel Name="PassThroughSection">
+                <CheckBox Name="PassThrough" Content="클릭 투과 모드" Tag="위젯 아래 창을 클릭합니다. 트레이에서도 해제 가능"/>
+                <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
+              </StackPanel>
               <Grid Margin="13,10,13,12">
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="Auto"/>
@@ -96,13 +131,13 @@
                   <Slider.Template>
                     <ControlTemplate TargetType="Slider">
                       <Grid Background="Transparent">
-                        <Border Height="4" CornerRadius="2" Background="#626262" Margin="6,0"/>
+                        <Border Height="4" CornerRadius="2" Background="{DynamicResource MeterSlider}" Margin="6,0"/>
                         <Track Name="PART_Track">
                           <Track.Thumb>
                             <Thumb Width="14">
                               <Thumb.Template>
                                 <ControlTemplate TargetType="Thumb">
-                                  <Ellipse Width="14" Height="14" Fill="#EEEEEE"/>
+                                  <Ellipse Width="14" Height="14" Fill="{DynamicResource MeterSelected}"/>
                                 </ControlTemplate>
                               </Thumb.Template>
                             </Thumb>
@@ -119,10 +154,57 @@
           </Border>
           <Grid Margin="3,17,4,9">
             <TextBlock Text="AI 연결" FontWeight="SemiBold" FontSize="14"/>
-            <TextBlock Name="Count" Foreground="#BDBDBD" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+            <TextBlock Name="Count" Foreground="{DynamicResource MeterCaption}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center"/>
           </Grid>
-          <Border Background="#292929" CornerRadius="12" Padding="3">
-            <StackPanel Name="Sources"/>
+          <Border Background="{DynamicResource MeterPanel}" CornerRadius="12" Padding="3">
+            <ScrollViewer Name="SourceList" AutomationProperties.Name="AI 연결" Height="160"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          CanContentScroll="True" PanningMode="VerticalOnly" Focusable="False">
+              <ScrollViewer.Resources>
+                <ControlTemplate x:Key="ScrollPage" TargetType="RepeatButton">
+                  <Border Background="Transparent"/>
+                </ControlTemplate>
+                <Style TargetType="ScrollBar">
+                  <Setter Property="Template">
+                    <Setter.Value>
+                      <ControlTemplate TargetType="ScrollBar">
+                        <Track Name="PART_Track" Orientation="Vertical" IsDirectionReversed="True" Margin="0,4">
+                          <Track.DecreaseRepeatButton>
+                            <RepeatButton Command="ScrollBar.PageUpCommand" Template="{StaticResource ScrollPage}"/>
+                          </Track.DecreaseRepeatButton>
+                          <Track.Thumb>
+                            <Thumb>
+                              <Thumb.Template>
+                                <ControlTemplate TargetType="Thumb">
+                                  <Grid Background="Transparent">
+                                    <Border Name="Grip" Width="8" CornerRadius="4" Background="{DynamicResource MeterSlider}"/>
+                                  </Grid>
+                                  <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                      <Setter TargetName="Grip" Property="Background" Value="{DynamicResource MeterSecondary}"/>
+                                    </Trigger>
+                                    <Trigger Property="IsDragging" Value="True">
+                                      <Setter TargetName="Grip" Property="Background" Value="{DynamicResource MeterCaption}"/>
+                                    </Trigger>
+                                  </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                              </Thumb.Template>
+                            </Thumb>
+                          </Track.Thumb>
+                          <Track.IncreaseRepeatButton>
+                            <RepeatButton Command="ScrollBar.PageDownCommand" Template="{StaticResource ScrollPage}"/>
+                          </Track.IncreaseRepeatButton>
+                        </Track>
+                      </ControlTemplate>
+                    </Setter.Value>
+                  </Setter>
+                </Style>
+                <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                  <Setter Property="Height" Value="40"/>
+                </Style>
+              </ScrollViewer.Resources>
+              <StackPanel Name="Sources"/>
+            </ScrollViewer>
           </Border>
         </StackPanel>
       </ScrollViewer>
