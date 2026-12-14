@@ -349,14 +349,18 @@ int main() {
     assert(alertWave().size()==17684 && !memcmp(alertWave().data(),"RIFF",4));
     auto original=GetWindowLongPtrW(win,GWL_EXSTYLE);
     for(bool enabled:{false,true}) {
-        auto menu=widgetMenu(true);
+        auto menu=widgetMenu();
         assert(GetMenuItemID(menu,0)==Settings);
+        assert(GetMenuItemID(menu,1)==TogglePassThrough);
         auto state=GetMenuState(menu,TogglePassThrough,MF_BYCOMMAND);
         assert(state!=UINT(-1) && bool(state&MF_CHECKED)==enabled);
-        assert(GetMenuItemCount(menu)==7);
-        assert(GetMenuItemID(menu,3)==ConnectAi);
-        assert(GetSubMenu(menu,4));
-        assert(GetMenuItemID(menu,5)==(schedule.hidden?ShowWidget:Hide));
+        assert(GetMenuItemCount(menu)==8);
+        assert(GetMenuState(menu,2,MF_BYPOSITION)&MF_SEPARATOR);
+        assert(GetMenuItemID(menu,3)==Refresh);
+        assert(GetMenuItemID(menu,4)==ConnectAi);
+        assert(GetSubMenu(menu,5));
+        assert(GetMenuItemID(menu,6)==(schedule.hidden?ShowWidget:Hide));
+        assert(GetMenuItemID(menu,7)==Exit);
         DestroyMenu(menu);
         proc(win,WM_COMMAND,TogglePassThrough,0);
         assert(clickThrough()!=enabled);
@@ -513,6 +517,8 @@ int main() {
     setPassThrough(true);
     paintAll();
     assert(compactMini && !aiArrows() && header==0 && height==cardSize(sources[0])+14);
+    assert(GetPixel(buffer.dc,px(3),px(20))==colors().card);
+    assert(GetPixel(buffer.dc,px(width/2),px(2))==colors().card);
     assert(lines.size()==1 && lines[0].row==&sources[0].rows[0] && hits.empty());
     assert(lines[0].countdown.find(L"6일")!=wstring::npos);
     auto barPixel=[](int x){return GetPixel(buffer.dc,px(x),px(lines[0].y+20));};
@@ -539,6 +545,7 @@ int main() {
     sources[1].toggleGroup(L"Gemini Models");
     paintAll();
     assert(lines.size()==3 && hint(224,header+100)==L"Gemini Models 펼치기");
+    assert(GetPixel(buffer.dc,px(3),px(header+20))==colors().background);
     assert(lines.back().row->group==L"Claude and GPT models");
     assert(cardSize(sources[1])==all-19);
     sources[1].toggleGroup(L"Claude and GPT models");
@@ -693,7 +700,7 @@ int main() {
     testing=false;
     for(auto& source:sources) source.selected=false;
     assert(!canRefresh() && refreshStatus().empty());
-    auto emptyMenu=widgetMenu(false);
+    auto emptyMenu=widgetMenu();
     assert(GetMenuState(emptyMenu,Refresh,MF_BYCOMMAND)&MF_GRAYED);
     DestroyMenu(emptyMenu);
     const bool savedMetric=used;
@@ -725,6 +732,12 @@ int main() {
     assert(!sources[3].error.empty() && !canRefresh());
     refreshReady=0;
     assert(canRefresh() && refreshStatus()==L"새로 고침");
+    for(bool hidden:{true,false}) {
+        schedule.hidden=hidden;
+        auto menu=widgetMenu();
+        assert(bool(GetMenuState(menu,Refresh,MF_BYCOMMAND)&MF_GRAYED)==hidden);
+        DestroyMenu(menu);
+    }
     proc(win,WM_KEYDOWN,VK_F5,1L<<30);
     assert(canRefresh());
     proc(win,WM_KEYDOWN,VK_F5,0);

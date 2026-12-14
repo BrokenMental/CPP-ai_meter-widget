@@ -102,9 +102,9 @@ function Save-MeterPreview([string]$Name) {
         finally {$strip.Dispose()}
     }
     $bg=$image.GetPixel(10,10)
-    if($Name -in 'native-unread','native-read'){
-        $dot=$image.GetPixel([int](6*$rect.Width/316),[int](12*$rect.Width/316))
-        if(($dot.R-$dot.B -gt 50) -ne ($Name -eq 'native-unread')){throw 'Unread indicator mismatch'}
+    if($Name -in 'native-unread','native-read','native-working','native-complete'){
+        $edge=$image.GetPixel([int](6*$rect.Width/316),[int](12*$rect.Width/316))
+        if($edge.ToArgb() -ne $bg.ToArgb()){throw 'Unexpected task indicator beside widget title'}
     }
     $image.Dispose()
     if($Name.EndsWith('-light') -and $bg.R -lt 220){throw 'Expected light theme'}
@@ -199,7 +199,17 @@ try {
     Send-MeterEvent 0x201 1 ([int](252*$mini/260)+65536*[int](54*$mini/260))
     Start-Sleep -Milliseconds 150
     Save-MeterPreview 'native-mini-single' | Out-Null
-    Send-MeterEvent 0x111 5
+    $dots=[int](245*$mini/260)+65536*[int](12*$mini/260)
+    [void][MeterWindow]::PostMessage($handle,0x201,[IntPtr]1,[IntPtr]$dots)
+    Start-Sleep -Milliseconds 350
+    $menu=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$menuCondition)
+    if(!$menu){throw 'Widget menu unavailable'}
+    $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
+    $widgetCommands=0..7 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    if($widgetCommands[1] -ne 5 -or $widgetCommands[3] -ne 2){throw 'Widget pass-through or refresh missing'}
+    Send-MeterEvent 0x1F
+    Start-Sleep -Milliseconds 150
+    Send-MeterEvent 0x111 $widgetCommands[1]
     Start-Sleep -Milliseconds 200
     Save-MeterPreview 'native-mini-pass' | Out-Null
     $compact=[Drawing.Rectangle]::Empty
@@ -330,6 +340,8 @@ try {
     if(!$menu){throw 'Tray menu unavailable while settings open'}
     $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
     if([MeterWindow]::GetMenuState($items,5,0) -band 8){throw 'Tray checkmark out of sync'}
+    $trayCommands=0..7 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    if(($trayCommands -join ',') -ne ($widgetCommands -join ',')){throw 'Widget and tray menus differ'}
     # Dispatch the menu's actual command without moving the user's pointer.
     $command=[MeterWindow]::GetMenuItemID($items,1)
     if($command -ne 5){throw 'Missing tray pass-through action'}

@@ -144,7 +144,7 @@ void queryFinished() {refreshReady=GetTickCount64()+5000;}
 int waitSeconds(ULONGLONG now) {
     return now>=refreshReady?0:int((refreshReady-now+999)/1000);
 }
-bool canRefresh() {return visibleSource()!=noSource && current<0 && !pending && !waitSeconds(GetTickCount64());}
+bool canRefresh() {return !schedule.paused() && visibleSource()!=noSource && current<0 && !pending && !waitSeconds(GetTickCount64());}
 wstring refreshStatus() {
     if(visibleSource()==noSource) return L"";
     if(current>=0 || pending) return L"조회 중…";
@@ -914,7 +914,6 @@ bool audible(const CodexStatus* alert) {
 void paintHeader() {
     constexpr int top=0,button=24;
     label(L"AI Meter Widget",12,top,94,button,6,colors().muted);
-    if(unreadCount()) box(3,9,6,6,signalColor(currentSignal()),3);
     auto metricColor=visibleSource()!=noSource?colors().text:colors().muted;
     label(used?L"사용률":L"잔여율",metricStart+4,top+2,34,button-2,11,metricColor);
     label(L"⇄",metricStart+36,top,16,button,9,metricColor);
@@ -986,7 +985,7 @@ void paintControls(time_t now) {
 }
 void paintContents() {
     lines.clear();hits.clear();
-    box(0,0,width,height,colors().background);
+    box(0,0,width,height,compactMini?colors().card:colors().background);
     auto now=time(nullptr);
     paintTaskRow();
     if(!compactMini) paintControls(now);
@@ -1003,7 +1002,7 @@ void paintContents() {
         y+=7;
         if(y>=bottomEdge) break;
         if(y+h<=header) {y+=h;continue;}
-        box(15,y,width-30,h,colors().card,10);
+        if(!compactMini) box(15,y,width-30,h,colors().card,10);
         int top=y+(view==Mini?6:10);
         auto& plan=plans[i];
         if(visible(top,19)) {
@@ -1603,15 +1602,12 @@ void setPassThrough(bool enabled) {
     }
     if(auto window=settingsWindow()) PostMessageW(window,PassThroughChanged,0,0);
 }
-HMENU widgetMenu(bool fromTray) {
+HMENU widgetMenu() {
     auto menu=CreatePopupMenu();
     AppendMenuW(menu,MF_STRING,Settings,L"설정");
-    if(fromTray) {
-        AppendMenuW(menu,MF_STRING|(clickThrough()?MF_CHECKED:MF_UNCHECKED),TogglePassThrough,L"클릭 투과 모드");
-        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
-    } else {
-        AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
-    }
+    AppendMenuW(menu,MF_STRING|(clickThrough()?MF_CHECKED:MF_UNCHECKED),TogglePassThrough,L"클릭 투과 모드");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
     AppendMenuW(menu,MF_STRING,ConnectAi,L"AI 작업 알림 연결");
     appendCodexStatuses(menu);
     if(schedule.hidden) AppendMenuW(menu,MF_STRING,ShowWidget,L"위젯 표시");
@@ -1625,7 +1621,7 @@ void popup(bool fromTray=false,bool tasks=false) {
     // needs an enabled owner for foreground activation and keyboard input.
     bool modal=fromTray && !IsWindowEnabled(win);
     if(modal) EnableWindow(win,TRUE);
-    auto menu=tasks?taskMenu():widgetMenu(fromTray);
+    auto menu=tasks?taskMenu():widgetMenu();
     POINT pt;GetCursorPos(&pt);
     SetForegroundWindow(win);
     activeMenu=menu;
