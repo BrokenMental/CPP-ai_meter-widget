@@ -25,7 +25,7 @@ constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3,
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
-enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks};
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition};
 enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8};
 struct Palette {
     COLORREF background,card,muted,text,strong,accent,warning,critical,rail,button,group,error;
@@ -81,7 +81,8 @@ bool readPulseOption(const wstring& line) {
     }
     return false;
 }
-int startX=INT_MIN,startY=INT_MIN;
+// Logical coordinates chosen by the user survive temporary monitor loss at sign-in.
+std::optional<POINT> preferredPosition;
 int taskLift=0; // Temporary vertical offset when the expanded list meets the work area edge.
 double weight=0,from=0;
 ULONGLONG motionStart=0;
@@ -212,6 +213,7 @@ bool readBytes(const wstring& path,std::optional<std::string>& result) {
     return fclose(file)==0 && ok;
 }
 void loadConfig() {
+    preferredPosition.reset();
     startPassThrough=false;
     configReadable=readBytes(config,savedConfig);
     // Legacy files omitted the theme entry for a fixed dark palette.
@@ -261,20 +263,21 @@ void loadConfig() {
             if(line.find(prefix)==0) plans[i].interval(_wtoi(line.c_str()+prefix.size()));
         }
     }
-    if(lines.size()>=2) {
-        startX=_wtoi(lines[0].c_str());
-        startY=_wtoi(lines[1].c_str());
-    }
+    if(lines.size()>=2) preferredPosition=POINT{_wtoi(lines[0].c_str()),_wtoi(lines[1].c_str())};
     weight=used?1:0;
+}
+void rememberPosition() {
+    RECT r;
+    if(GetWindowRect(win,&r)) preferredPosition=POINT{unit(r.left),unit(r.top+taskLift)};
 }
 bool writeConfig() {
     if(!configReadable) return false;
-    RECT r;
-    GetWindowRect(win,&r);
+    if(!preferredPosition) rememberPosition();
+    if(!preferredPosition) return false;
     auto temp=config+L".tmp";
     auto file=_wfopen(temp.c_str(),L"wb");
     if(!file) return false;
-    fprintf(file,"%d\r\n%d\r\ntransparency=%d\r\n",unit(r.left),unit(r.top+taskLift),transparency);
+    fprintf(file,"%ld\r\n%ld\r\ntransparency=%d\r\n",preferredPosition->x,preferredPosition->y,transparency);
     for(auto& s:sources) if(s.selected) fprintf(file,"%ls\r\n",s.name.c_str());
     for(size_t i=0;i<sources.size();i++)
         fprintf(file,"interval.%ls=%d\r\n",sources[i].name.c_str(),plans[i].minutes);
@@ -439,7 +442,7 @@ int footerHeight() {
 bool onTaskRow(int y) {
     return !compactMini && y>=height-footer && y<height-controlHeight;
 }
-void layout(bool first=false) {
+void layout(bool restorePosition=false) {
     compactMini=view==Mini && clickThrough();
     if(compactMini || unreadCount()<2) closeTasks();
     header=compactMini?0:24;
@@ -448,7 +451,7 @@ void layout(bool first=false) {
     RECT old;
     GetWindowRect(win,&old);
     int x=old.left,y=old.top+taskLift;
-    if(first && startX!=INT_MIN) {x=px(startX);y=px(startY);}
+    if(restorePosition && preferredPosition) {x=px(preferredPosition->x);y=px(preferredPosition->y);}
     MONITORINFO info{};
     info.cbSize=sizeof(info);
     GetMonitorInfoW(MonitorFromPoint({x,y},MONITOR_DEFAULTTONEAREST),&info);
@@ -459,7 +462,7 @@ void layout(bool first=false) {
     maxScroll=total-viewHeight;
     scroll=std::clamp(scroll,0,maxScroll);
     height=header+viewHeight+footer;
-    if(first && startX==INT_MIN) {x=area.right-px(width+24);y=area.top+px(24);}
+    if(restorePosition && !preferredPosition) {x=area.right-px(width+24);y=area.top+px(24);}
     x=max<int>(area.left,min<int>(x,area.right-px(width)));
     int anchor=y;
     y=max<int>(area.top,min<int>(y,area.bottom-px(height)));
@@ -467,7 +470,7 @@ void layout(bool first=false) {
     if(old.right-old.left!=px(width) || old.bottom-old.top!=px(height)) {
         SetWindowPos(win,nullptr,x,y,px(width),px(height),SWP_NOACTIVATE|SWP_NOZORDER);
         SetWindowRgn(win,CreateRoundRectRgn(0,0,px(width)+1,px(height)+1,px(32),px(32)),TRUE);
-    } else if(first || old.left!=x || old.top!=y)
+    } else if(restorePosition || old.left!=x || old.top!=y)
         SetWindowPos(win,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
     invalidate();
 }
@@ -1152,8 +1155,7 @@ void paintContents() {
             label(s.name.c_str(),25,top,108,19,view==Mini?2:3);
             if(compactMini) {
                 auto state=queryState(i,now);
-                wstring status=state?wstring(state)+L"…":plan.idle(now)?L"대기":
-                    s.queried?localTime(s.queried):L"";
+                wstring status=state?wstring(state)+L"…":plan.idle(now)?L"대기":L"";
                 bool hasPercent=std::any_of(s.rows.begin(),s.rows.end(),[](const Row& row){return row.left>=0;});
                 int right=width-25;
                 if(hasPercent) {
@@ -2171,6 +2173,11 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
+        if(wp==RestorePosition) {
+            KillTimer(win,RestorePosition);
+            layout(true);
+            return 0;
+        }
         if(wp==FoldTasks) {
             if(taskList==TaskList::Preview) {closeTasks();layout();}
             return 0;
@@ -2297,8 +2304,15 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             invalidate();
         }
         return 0;
-    case WM_EXITSIZEMOVE:taskLift=0;layout();save();return 0;
-    case WM_DISPLAYCHANGE:if(win) layout();return 0;
+    case WM_EXITSIZEMOVE:
+        taskLift=0;layout();rememberPosition();save();return 0;
+    case WM_DISPLAYCHANGE:
+        if(win) {
+            layout(true);
+            // The shell can finish repositioning windows after the display broadcast.
+            SetTimer(win,RestorePosition,1000,nullptr);
+        }
+        return 0;
     case Tray:
         if(lp==WM_LBUTTONUP) restore();
         else if(lp==WM_RBUTTONUP) popup(true);
@@ -2383,6 +2397,9 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     WTSRegisterSessionNotification(win,NOTIFY_FOR_THIS_SESSION);
     if(!testing && startPassThrough) applyPassThrough(true);
     setOpacity(transparency);layout(true);
+    if(!preferredPosition) rememberPosition();
+    else if(!MonitorFromPoint({px(preferredPosition->x),px(preferredPosition->y)},MONITOR_DEFAULTTONULL))
+        SetTimer(win,RestorePosition,10000,nullptr);
     ShowWindow(win,SW_SHOWNOACTIVATE);
     updateWatches();
     armPoll();

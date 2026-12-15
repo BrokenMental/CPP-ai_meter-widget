@@ -323,11 +323,62 @@ static void testCodexStatuses() {
     codexStatuses.clear();
 }
 
+static void testMonitorRestore() {
+    wchar_t dir[MAX_PATH],path[MAX_PATH];
+    assert(GetTempPathW(MAX_PATH,dir) && GetTempFileNameW(dir,L"amp",0,path));
+    config=path;
+    loadConfig();
+    // Simulate a saved monitor beyond the current desktop during sign-in.
+    int missing=GetSystemMetrics(SM_XVIRTUALSCREEN)+GetSystemMetrics(SM_CXVIRTUALSCREEN)+100;
+    preferredPosition=POINT{missing,32};
+    layout(true);
+    RECT r;
+    assert(GetWindowRect(win,&r) && r.left!=missing);
+    assert(writeConfig());
+    loadConfig();
+    assert(preferredPosition && preferredPosition->x==missing && preferredPosition->y==32);
+
+    // A manual move supersedes the disconnected monitor, even with a pending retry.
+    RECT area;
+    assert(SystemParametersInfoW(SPI_GETWORKAREA,0,&area,0));
+    auto moveTo=[](int x,int y) {
+        assert(SetWindowPos(win,nullptr,x,y,0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE));
+    };
+    auto right=MonitorFromPoint({GetSystemMetrics(SM_CXSCREEN),32},MONITOR_DEFAULTTONULL);
+    MONITORINFO info{};
+    info.cbSize=sizeof(info);
+    if(right && GetMonitorInfoW(right,&info) && info.rcWork.right-info.rcWork.left>width+24) {
+        preferredPosition=POINT{info.rcWork.right-width-24,info.rcWork.top+32};
+        assert(writeConfig());
+        loadConfig();
+        moveTo(area.left,area.top);
+        proc(win,WM_DISPLAYCHANGE,0,0);
+        assert(GetWindowRect(win,&r) && r.right==info.rcWork.right-24 && r.top==info.rcWork.top+32);
+        puts("Secondary monitor restore passed");
+    }
+    int x=area.left+48,y=area.top+32;
+    moveTo(x,y);
+    proc(win,WM_EXITSIZEMOVE,0,0);
+    loadConfig();
+    assert(preferredPosition && preferredPosition->x==x && preferredPosition->y==y);
+    moveTo(x+50,y);
+    proc(win,WM_DISPLAYCHANGE,0,0);
+    assert(GetWindowRect(win,&r) && r.left==x && r.top==y);
+    moveTo(x+50,y);
+    proc(win,WM_TIMER,RestorePosition,0);
+    assert(GetWindowRect(win,&r) && r.left==x && r.top==y);
+    assert(DeleteFileW(path));
+    config.clear();
+    savedConfig.reset();
+    preferredPosition.reset();
+}
+
 int main() {
     testCodexStatuses();
     win=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
         0,0,100,100,nullptr,nullptr,nullptr,nullptr);
     assert(win && !clickThrough());
+    testMonitorRestore();
     for(int i=0;i<6;++i) {
         CodexStatus item;
         item.session=to_wstring(i);
@@ -617,6 +668,10 @@ int main() {
     assert(compactMini && !aiArrows() && header==0 && height==cardSize(sources[0])+14);
     assert(GetPixel(buffer.dc,px(3),px(20))==colors().card);
     assert(GetPixel(buffer.dc,px(width/2),px(2))==colors().card);
+    // A completed query must leave the compact header between the name and percentage blank.
+    assert(sources[0].queried && !queryState(0,now) && !plans[0].idle(now));
+    for(int y=px(13);y<px(32);++y)
+        for(int x=px(133);x<px(179);++x) assert(GetPixel(buffer.dc,x,y)==colors().card);
     assert(lines.size()==1 && lines[0].row==&sources[0].rows[0] && hits.empty());
     assert(lines[0].countdown.find(L"6일")!=wstring::npos);
     auto barPixel=[](int x){return GetPixel(buffer.dc,px(x),px(lines[0].y+20));};

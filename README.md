@@ -2,7 +2,7 @@
 
 Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 시각, 크레딧 잔액을 확인합니다. 사용량을 조회할 때 모델에 프롬프트를 보내지 않습니다.
 
-**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.3.0 릴리즈 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.3.0)
+**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.3.1 릴리즈 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.3.1)
 
 <p align="center">
   <a href="docs/readme/full.png"><img src="docs/readme/full.png" width="235" alt="기본 보기의 사용 한도와 초기화까지 남은 시간"></a>
@@ -12,11 +12,10 @@ Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 �
 
 왼쪽부터 **기본 · 미니 · 심플** 보기입니다. 화면은 예시 데이터로 촬영했습니다.
 
-## v1.3.0에서 달라진 점
+## v1.3.1에서 달라진 점
 
-- 미확인 알림이 여러 건이면 카드가 오른쪽 아래로 겹쳐 보입니다. 카드를 눌러 세션별 최신 알림과 발생 시각을 확인할 수 있습니다.
-- 확인한 알림은 목록에서 빠집니다. 진행 중인 작업과 미확인 알림이 모두 없으면 작업 줄이 사라집니다.
-- 다시 실행해도 클릭 투과 설정이 유지됩니다. 투과 중에는 알림 목록이 자동으로 펼쳐지지 않습니다.
+- Windows 로그인 때 보조 모니터가 늦게 연결돼도 위젯이 저장한 위치로 돌아갑니다. 임시로 주 화면에 표시되는 동안 설정을 바꿔도 원래 위치가 유지됩니다.
+- 클릭 투과 카드에서 마지막 갱신 시각을 숨겼습니다. 한도 초기화까지 남은 시간은 계속 표시됩니다.
 
 ## AI 작업 알림
 
