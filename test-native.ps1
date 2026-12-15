@@ -137,17 +137,58 @@ try {
         $bitmap.Save("$previewDir\native-tray.png",[Drawing.Imaging.ImageFormat]::Png)
     } finally {$bitmap.Dispose()}
     $full=Save-MeterPreview 'native-full'
-    if(![MeterWindow]::Relay($handle,"input`tsession`tturn`tProject`t1")){throw 'Codex input event dropped'}
+    $stamp=[DateTime]::UtcNow.ToFileTimeUtc()
+    if(![MeterWindow]::Relay($handle,"input`tsession`tturn`tProject`t$($stamp-1200000000)")){throw 'Codex input event dropped'}
     Save-MeterPreview 'native-unread' | Out-Null
+    function Get-MeterHeight {
+        $bounds=[Drawing.Rectangle]::Empty
+        [void][MeterWindow]::GetClientRect($handle,[ref]$bounds)
+        return $bounds.Height
+    }
+    $scale=$full/316
+    $one=Get-MeterHeight
+    if(![MeterWindow]::Relay($handle,"done`tClaude:demo`ta`tDashboard`t$($stamp-600000000)")){throw 'Second alert dropped'}
+    if((Get-MeterHeight) -le $one+70*$scale){throw 'Two alerts did not expand'}
+    if(![MeterWindow]::Relay($handle,"approval`tthird`tb`tClient`t$stamp")){throw 'Third alert dropped'}
+    $expanded=Get-MeterHeight
+    Start-Sleep -Milliseconds 150
+    Save-MeterPreview 'native-task-list' | Out-Null
+    Start-Sleep -Milliseconds 2950
+    $stack=Get-MeterHeight
+    if([Math]::Abs($stack-$one-6*$scale) -gt 1){throw 'Alert preview did not fold'}
+    Start-Sleep -Milliseconds 550
+    Save-MeterPreview 'native-task-stack' | Out-Null
+    Send-MeterEvent 0x201 1 (($stack-[int](60*$scale))*65536+[int](60*$scale))
+    Start-Sleep -Milliseconds 3200
+    if((Get-MeterHeight) -ne $expanded){throw 'Manual task list folded'}
+    Send-MeterEvent 0x201 1 (($expanded-[int](138*$scale))*65536+[int](290*$scale))
+    if([Math]::Abs((Get-MeterHeight)-$expanded+40*$scale) -gt 1){throw 'Read failed'}
+    Start-Sleep -Milliseconds 150
+    Save-MeterPreview 'native-task-next' | Out-Null
+    Send-MeterEvent 0x111 5
+    $compact=Get-MeterHeight
+    if(![MeterWindow]::Relay($handle,"error`tfourth`tc`tDesktop`t$($stamp+1)")){throw 'Compact alert dropped'}
+    if([Math]::Abs((Get-MeterHeight)-$compact-3*$scale) -gt 1){throw 'Compact list expanded'}
+    Start-Sleep -Milliseconds 650
+    Save-MeterPreview 'native-task-pass' | Out-Null
+    Send-MeterEvent 0x111 5
+    foreach($id in 'Claude:demo','third','fourth'){
+        if(![MeterWindow]::Relay($handle,"end`t$id`t`tDemo`t$($stamp+2)")){throw 'Cleanup failed'}
+    }
+    if((Get-MeterHeight) -ne $one){throw 'Single row not restored'}
     Send-MeterEvent 0x111 100
+    if([Math]::Abs($one-(Get-MeterHeight)-34*$scale) -gt 1){throw 'Read row still visible'}
     Save-MeterPreview 'native-read' | Out-Null
-    if(![MeterWindow]::Relay($handle,"end`tsession`t`tProject`t2")){throw 'Codex session close dropped'}
+    if(![MeterWindow]::Relay($handle,"end`tsession`t`tProject`t$($stamp+3)")){throw 'Codex session close dropped'}
     if(![MeterWindow]::Relay($handle,"work`tsecond`tturn`tAI Meter`t3")){throw 'Work event dropped'}
+    if((Get-MeterHeight) -ne $one){throw 'Working row missing'}
     Save-MeterPreview 'native-working' | Out-Null
     if(![MeterWindow]::Relay($handle,"done`tsecond`tturn`tAI Meter`t4")){throw 'Done event dropped'}
     Save-MeterPreview 'native-complete' | Out-Null
     Start-Sleep -Milliseconds 650
     Save-MeterPreview 'native-complete-rest' | Out-Null
+    Send-MeterEvent 0x111 100
+    if([Math]::Abs($one-(Get-MeterHeight)-34*$scale) -gt 1){throw 'Completed row still visible'}
     if(![MeterWindow]::Relay($handle,"end`tsecond`t`tAI Meter`t5")){throw 'Session close dropped'}
     Send-MeterEvent 0x111 5
     Switch-MeterTheme Dark System
@@ -157,6 +198,22 @@ try {
     Switch-MeterTheme System Light
     Start-Sleep -Milliseconds 200
     $passWidth=Save-MeterPreview 'native-pass-light'
+    $emptyPass=Get-MeterHeight
+    foreach($id in 'one','two'){
+        if(![MeterWindow]::Relay($handle,"done`t$id`tturn`tDemo`t$stamp")){throw 'Light alert dropped'}
+        if($id -eq 'one'){
+            Start-Sleep -Milliseconds 650
+            Save-MeterPreview 'native-task-single' | Out-Null
+        }
+    }
+    Start-Sleep -Milliseconds 650
+    Save-MeterPreview 'native-task-pass-light' | Out-Null
+    if([Math]::Abs((Get-MeterHeight)-$emptyPass-37*$scale) -gt 1){throw 'Compact two-card stack missing'}
+    Send-MeterEvent 0x111 100
+    if((Get-MeterHeight) -ne $emptyPass){throw 'Compact read row still visible'}
+    foreach($id in 'one','two'){
+        if(![MeterWindow]::Relay($handle,"end`t$id`t`tDemo`t$($stamp+1)")){throw 'Light cleanup failed'}
+    }
     if([Math]::Abs($passWidth-260*$full/316) -gt 1){throw 'Full to compact'}
     Send-MeterEvent 0x111 5
     Start-Sleep -Milliseconds 200

@@ -7,6 +7,13 @@ struct CodexStatus {
     bool unread=false;
     std::wstring tab;
     ULONGLONG received=0;
+    std::wstring clockText() const {
+        // Worker.cs sends UTC FILETIME ticks, not Unix seconds.
+        constexpr auto epoch=116444736000000000ULL;
+        if(stamp<=epoch) return L"--:--";
+        auto text=localTime(time_t((stamp-epoch)/10000000));
+        return text.empty()?L"--:--":text;
+    }
     std::wstring provider() const {
         auto separator=session.find(L':');
         return separator==session.npos?L"Codex":session.substr(0,separator);
@@ -134,13 +141,12 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
 
 // Events are ordered by timestamp. Keep an unread task visible over newer background work.
 const CodexStatus* featuredTask() {
-    const CodexStatus* latest=nullptr;
+    const CodexStatus* working=nullptr;
     for(const auto& status:codexStatuses) {
-        if(status.event==L"end") continue;
         if(status.unread) return &status;
-        if(!latest) latest=&status;
+        if(!working && (status.event==L"submit" || status.event==L"work")) working=&status;
     }
-    return latest;
+    return working;
 }
 
 HMENU taskMenu() {
@@ -151,7 +157,7 @@ HMENU taskMenu() {
         if(status.event==L"end") continue;
         std::wstring row=status.unread?L"● ":L"";
         for(auto c:status.project) {row+=c;if(c==L'&') row+=c;}
-        row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+statusName(status.event);
+        row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+statusName(status.event)+L" · "+status.clockText();
         AppendMenuW(sessions,MF_STRING|(status.tab.empty()?MF_GRAYED:0),sessionBase+menuSessions.size(),row.c_str());
         menuSessions.push_back(status.session);
     }
