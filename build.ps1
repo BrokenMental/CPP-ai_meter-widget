@@ -30,8 +30,9 @@ if ($LASTEXITCODE) {throw "Widget test build failed"}
 if ($LASTEXITCODE) {throw "Widget tests failed"}
 & $compiler @flags -municode -mwindows native/widget.cpp "$buildDir\widget.res.o" -o "$OutDir\AiMeterWidget.exe" @libs
 if ($LASTEXITCODE) {throw "Native build failed"}
+Copy-Item -LiteralPath "$PSScriptRoot\codex-terminal.ps1" -Destination $OutDir -Force
 if ($Package) {
-    $files=@("$OutDir\AiMeterWidget.exe","$OutDir\AiMeterWidget.Forms.exe","$PSScriptRoot\claude-status.ps1")
+    $files=@("$OutDir\AiMeterWidget.exe","$OutDir\AiMeterWidget.Forms.exe","$PSScriptRoot\claude-status.ps1","$OutDir\codex-terminal.ps1")
     $target=Join-Path (Resolve-Path -LiteralPath $OutDir).Path 'AiMeterWidget-win-x64.zip'
     $zip=Join-Path (Resolve-Path -LiteralPath $buildDir).Path 'package.zip'
     Compress-Archive -LiteralPath $files -DestinationPath $zip -Force

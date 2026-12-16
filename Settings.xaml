@@ -151,6 +151,27 @@
               </Grid>
               <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
               <StackPanel Name="PassThroughSection">
+                <DockPanel Margin="13,8">
+                  <TextBlock Text="메모리" VerticalAlignment="Center"/>
+                  <Border HorizontalAlignment="Right" CornerRadius="8" Padding="2" Background="{DynamicResource MeterInset}">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton Name="MemoryOff" Content="끔" Padding="8,5"/>
+                      <RadioButton Name="MemoryWidget" Content="위젯만" Padding="8,5" ToolTip="AI Meter Widget과 실행 중인 도우미"/>
+                      <RadioButton Name="MemoryAI" Content="AI 전체" Padding="8,5" ToolTip="위젯과 인식된 AI 앱의 합계. 브라우저와 일반 Node.js는 제외합니다."/>
+                      <RadioButton Name="MemoryPC" Content="PC 전체" Padding="8,5" ToolTip="모든 프로그램과 Windows가 사용하는 실제 메모리"/>
+                    </StackPanel>
+                  </Border>
+                </DockPanel>
+                <DockPanel Name="MemoryUnits" Margin="13,0,13,8">
+                  <TextBlock Text="메모리 단위" VerticalAlignment="Center"/>
+                  <Border HorizontalAlignment="Right" CornerRadius="8" Padding="2" Background="{DynamicResource MeterInset}">
+                    <StackPanel Orientation="Horizontal">
+                      <RadioButton Name="MemorySize" Content="MB / GB" Padding="10,5"/>
+                      <RadioButton Name="MemoryPercent" Content="비율 (%)" Padding="10,5"/>
+                    </StackPanel>
+                  </Border>
+                </DockPanel>
+                <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
                 <CheckBox Name="PassThrough" Content="클릭 투과 모드" Tag="위젯 아래 창을 클릭합니다. 트레이에서도 해제 가능"/>
                 <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
               </StackPanel>

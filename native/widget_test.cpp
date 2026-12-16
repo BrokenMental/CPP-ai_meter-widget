@@ -268,9 +268,9 @@ static void testCodexStatuses() {
     assert(readFocusedTab(L"Codex-123456789def") && codexStatuses.front().event==L"approval");
     assert(!featuredTask());
     assert(send(L"input\tsession-e\tturn-e\tBeta\t103\t123456789def"));
-    assert(!readFocusedTab(L"Codex-123456789def") && unreadCount()==1);
+    assert(readFocusedTab(L"Codex-123456789def") && unreadCount()==0);
     assert(send(L"work\tsession-g\tturn-g\tGamma\t105"));
-    assert(featuredTask()->session==L"session-e");
+    assert(featuredTask()->session==L"session-g");
     assert(!send(L"input\tsession-f\tturn-f\tBeta\t104\tbad id"));
     codexStatuses.clear();
     // The stack counts sessions, even when several states arrive for one turn.
@@ -306,7 +306,7 @@ static void testCodexStatuses() {
     assert(!readFocusedTab(console.substr(0,32)+L"0") && unreadCount()==1);
     assert(readFocusedTab(console) && unreadCount()==0);
     assert(send(L"done\tconsole-b\t\tProject\t2\t"+console));
-    assert(!readFocusedTab(console) && unreadCount()==1);
+    assert(readFocusedTab(console) && unreadCount()==0);
     codexStatuses.clear();
     auto directId=console.substr(1);
     assert(!send(L"done\tbad\t\tProject\t1\tu"+directId+L"x"));
@@ -315,6 +315,26 @@ static void testCodexStatuses() {
     assert(!readFocusedTab(console) && readFocusedTab(L"u"+directId));
     assert(send(L"done\tactive\t\tProject\t2\tf"+directId));
     assert(codexStatuses.front().direct() && unreadCount()==0);
+    codexStatuses.clear();
+    // Simultaneous sessions in the same folder must retain independent tab bindings.
+    auto firstTab=L"u"+directId;
+    wstring secondTab=L"u123456789abcdef0123456789abcdef0";
+    assert(send(L"submit\tfirst\tt1\tDemo\t1\t"+firstTab));
+    assert(send(L"submit\tsecond\tt2\tDemo\t2\t"+secondTab));
+    assert(send(L"work\tfirst\tt1\tDemo\t3"));
+    assert(send(L"input\tfirst\tt1\tDemo\t4"));
+    assert(readFocusedTab(firstTab));
+    assert(send(L"work\tfirst\tt1\tDemo\t5"));
+    assert(send(L"done\tsecond\tt2\tDemo\t6"));
+    assert(send(L"done\tfirst\tt1\tDemo\t7"));
+    assert(unreadCount()==2 && readFocusedTab(secondTab));
+    assert(unreadCount()==1 && featuredTask()->session==L"first" && readFocusedTab(firstTab));
+    assert(send(L"submit\tfirst\tt3\tDemo\t8"));
+    assert(send(L"done\tfirst\tt3\tDemo\t9"));
+    assert(!readFocusedTab(firstTab) && unreadCount()==1);
+    assert(send(L"submit\tfirst\tt4\tDemo\t10\t"+firstTab));
+    assert(send(L"done\tfirst\tt4\tDemo\t11\t"+secondTab));
+    assert(!readFocusedTab(firstTab) && readFocusedTab(secondTab));
     codexStatuses.clear();
     for(int i=0;i<1000;i++)
         assert(send(L"submit\tbulk-"+to_wstring(i)+L"\tturn\tBulk\t"+to_wstring(101+i)));
@@ -374,6 +394,15 @@ static void testMonitorRestore() {
 }
 
 int main() {
+    assert(memoryScope==MemoryScope::Widget && !memoryPercent);
+    assert(memoryProcess(L"Codex.exe",true) && !memoryProcess(L"codex.exe",false));
+    assert(memoryProcess(L"AiMeterWidget.Forms.exe",false) && !memoryProcess(L"node.exe",true));
+    for(auto scope:{MemoryScope::Widget,MemoryScope::AI,MemoryScope::PC}) {
+        auto actual=measureMemory(scope);
+        assert(actual.total && actual.bytes && actual.bytes<=actual.total);
+        printf("Memory scope %d valid (approximate=%d)\n",int(scope),int(actual.approximate));
+    }
+    memoryScope=MemoryScope::Off;
     testCodexStatuses();
     win=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
         0,0,100,100,nullptr,nullptr,nullptr,nullptr);
@@ -517,6 +546,36 @@ int main() {
     assert(!settingsQueued && transparency==45 && dialog.process);
     dialog.close();
     settingsChanged(L"widgetPulse=10");
+    settingsChanged(L"memory=ai");
+    settingsChanged(L"memoryUnit=percent");
+    assert(memoryHeight()==20 && onMemoryRow(memoryTop()+10) && !onTaskRow(memoryTop()+10));
+    {
+        int original=width;
+        for(int w:{316,260,240}) {
+            width=w;
+            auto region=widgetRegion();
+            for(int y:{memoryTop()-1,memoryTop()+1,memoryTop()+3}) {
+                assert(PtInRegion(region,0,px(y)));
+                assert(PtInRegion(region,px(w)-1,px(y)));
+            }
+            DeleteObject(region);
+            assert(onMemoryIcon(memoryChipCenter(),memoryTop()+10));
+            assert(!onMemoryIcon(memoryInset()+23,memoryTop()+10));
+        }
+        width=original;
+    }
+    memory={8*GiB,32*GiB};
+    assert(memoryValue(false)==L"25%" && hint(memoryChipCenter(),memoryTop()+10).find(L"8.0 GB / 32.0 GB")!=wstring::npos);
+    assert(hint(width/2,memoryTop()+10).empty());
+    assert(hint(memoryChipCenter(),memoryTop()+10).find(L"AI 프로그램 전체")!=wstring::npos);
+    assert(onSlider(21,bodyHeight()-21) && !onSlider(21,height-10));
+    auto shape=CreateRectRgn(0,0,0,0);
+    assert(GetWindowRgn(win,shape)!=ERROR);
+    assert(PtInRegion(shape,px(width/2),px(height-2)));
+    assert(PtInRegion(shape,0,px(memoryTop()+1)));
+    assert(PtInRegion(shape,px(width)-1,px(memoryTop()+1)));
+    assert(!PtInRegion(shape,0,px(height-1)));
+    DeleteObject(shape);
     settingsChanged(L"trayPulse=30");
     assert(!readPulseOption(L"trayPulse=15") && !readPulseOption(L"widgetPulse=5x"));
     settingsChanged(L"sound=on");
@@ -558,7 +617,11 @@ int main() {
     sources[1].collapsed.clear();single=false;view=Full;used=false;transparency=0;
     codexOptions&=~AlertSound;
     widgetPulse=trayPulse=untilRead;
+    memoryScope=MemoryScope::Off;memoryPercent=false;
     loadConfig();
+    assert(memoryScope==MemoryScope::AI && memoryPercent);
+    settingsChanged(L"memory=off");
+    settingsChanged(L"memoryUnit=size");
     assert(!startPassThrough);
     assert(widgetPulse==10 && trayPulse==30);
     assert(codexOptions&AlertSound);
@@ -666,6 +729,49 @@ int main() {
     setPassThrough(true);
     paintAll();
     assert(compactMini && !aiArrows() && header==0 && height==cardSize(sources[0])+14);
+    {
+        INITCOMMONCONTROLSEX init{sizeof(init),ICC_WIN95_CLASSES};
+        assert(InitCommonControlsEx(&init));
+        memoryScope=MemoryScope::Widget;
+        memory={24*MiB,32*GiB};
+        layout();
+        trackChipAt(memoryChipCenter(),memoryTop()+10,100);
+        assert(!chipTip);
+        trackChipAt(memoryChipCenter(),memoryTop()+10,600);
+        assert(chipTip && IsWindowVisible(chipTip) && clickThrough());
+        wchar_t title[180]{};
+        GetWindowTextW(chipTip,title,180);
+        assert(wstring(title).find(L"AI Meter Widget")!=wstring::npos && wstring(title).find(L"24.0 MB")!=wstring::npos);
+        trackChipAt(width/2,memoryTop()+10,700);
+        assert(!chipTip && !chipEntered);
+        memoryScope=MemoryScope::Off;
+        layout();
+        paintAll();
+    }
+    {
+        const int idleHeight=height;
+        wstring tab=L"u0123456789abcdef0123456789abcdef";
+        codexStatuses={{L"a",L"",L"Demo",L"done",3,true,tab,0},
+                       {L"b",L"",L"Demo",L"input",2,true,tab,0},
+                       {L"c",L"",L"Demo",L"done",1,true,L"abc123def456",0}};
+        syncTaskList(true);
+        proc(win,WM_TIMER,PulseTimer,0);
+        assert(unreadCount()==3 && height==idleHeight+taskHeight+6);
+        tray.hWnd=win;
+        COPYDATASTRUCT focus{0x41494D32,DWORD(tab.size()*sizeof(wchar_t)),tab.data()};
+        schedule.locked=true;
+        proc(win,WM_COPYDATA,0,LPARAM(&focus));
+        assert(unreadCount()==3);
+        schedule.locked=false;
+        proc(win,WM_COPYDATA,0,LPARAM(&focus));
+        assert(unreadCount()==1 && featuredTask()->session==L"c" && height==idleHeight+taskHeight);
+        assert(readFocusedTab(L"Codex-abc123def456"));
+        updateCodexAlerts(nullptr);
+        assert(!unreadCount() && compactMini && height==idleHeight);
+        tray.hWnd=nullptr;
+        codexStatuses.clear();
+        paintAll();
+    }
     assert(GetPixel(buffer.dc,px(3),px(20))==colors().card);
     assert(GetPixel(buffer.dc,px(width/2),px(2))==colors().card);
     // A completed query must leave the compact header between the name and percentage blank.

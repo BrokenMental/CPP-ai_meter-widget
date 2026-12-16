@@ -19,13 +19,14 @@
 #include "child.h"
 #include "activity.h"
 #include "codex_status.h"
+#include "memory.h"
 
 namespace {
 constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3,ConnectRequested=WM_APP+4,SoundChanged=WM_APP+5;
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
-enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition};
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover};
 enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8};
 struct Palette {
     COLORREF background,card,muted,text,strong,accent,warning,critical,rail,button,group,error;
@@ -239,7 +240,7 @@ void loadConfig() {
         if(line==L"simple") view=Simple;
         if(line==L"passThrough") startPassThrough=true;
         if(line==L"used") used=true;
-        if(readPulseOption(line)) continue;
+        if(readPulseOption(line) || readMemoryOption(line)) continue;
         if(line.find(L"codexAlerts=")==0) {
             auto value=line.substr(12);
             if(!value.empty() && value.size()<=2 && value.find_first_not_of(L"0123456789")==wstring::npos &&
@@ -304,6 +305,8 @@ bool writeConfig() {
     if(savedView==Mini) fputs("mini\r\n",file);
     if(savedView==Simple) fputs("simple\r\n",file);
     if(used) fputs("used\r\n",file);
+    writeOption(memoryKeys[int(memoryScope)]);
+    writeOption(memoryPercent?L"memoryUnit=percent":L"memoryUnit=size");
     fprintf(file,"codexAlerts=%d\r\n",codexOptions);
     fprintf(file,"widgetPulse=%d\r\ntrayPulse=%d\r\n",widgetPulse,trayPulse);
     bool ok=!ferror(file);
@@ -436,11 +439,23 @@ int stackDepth(int count) {return std::clamp(count-1,0,2)*stackStep;}
 int taskExtraHeight() {
     return taskList==TaskList::Closed?stackDepth(unreadCount()):entryHeight*min(pageSize,unreadCount());
 }
+int memoryHeight() {return memoryScope==MemoryScope::Off?0:memoryRowHeight;}
+int bodyHeight() {return height-memoryHeight();}
+int memoryInset() {return compactMini?25:20;}
+int memoryChipCenter() {return memoryInset()+6;}
+int memoryTop() {return bodyHeight();}
+bool onMemoryRow(int y) {return y>=memoryTop() && y<memoryTop()+memoryHeight();}
+bool onMemoryIcon(int x,int y) {
+    return onMemoryRow(y) && x>=memoryChipCenter()-14 && x<memoryChipCenter()+14;
+}
+HRGN widgetRegion() {
+    return CreateRoundRectRgn(0,0,px(width)+1,px(height)+1,px(32),px(32));
+}
 int footerHeight() {
-    return (compactMini?7:controlHeight)+(featuredTask()?taskHeight+taskExtraHeight():0);
+    return (compactMini?7:controlHeight)+memoryHeight()+(featuredTask()?taskHeight+taskExtraHeight():0);
 }
 bool onTaskRow(int y) {
-    return !compactMini && y>=height-footer && y<height-controlHeight;
+    return !compactMini && y>=height-footer && y<bodyHeight()-controlHeight;
 }
 void layout(bool restorePosition=false) {
     compactMini=view==Mini && clickThrough();
@@ -469,9 +484,10 @@ void layout(bool restorePosition=false) {
     taskLift=std::clamp(anchor-y,0,px(taskExtraHeight()));
     if(old.right-old.left!=px(width) || old.bottom-old.top!=px(height)) {
         SetWindowPos(win,nullptr,x,y,px(width),px(height),SWP_NOACTIVATE|SWP_NOZORDER);
-        SetWindowRgn(win,CreateRoundRectRgn(0,0,px(width)+1,px(height)+1,px(32),px(32)),TRUE);
     } else if(restorePosition || old.left!=x || old.top!=y)
         SetWindowPos(win,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+    auto region=widgetRegion();
+    if(!SetWindowRgn(win,region,TRUE)) DeleteObject(region);
     invalidate();
 }
 
@@ -567,7 +583,7 @@ wstring refreshHint(time_t now) {
     return result;
 }
 void paintTrack(time_t now) {
-    int next=upcoming(now),left=trackLeft(),y=height-15;
+    int next=upcoming(now),left=trackLeft(),y=bodyHeight()-15;
     box(left,y,track,3,colors().rail);
     if(next>=0 && !trackBusy()) box(left,y,plans[next].remaining(now,track),3,colors().accent);
 }
@@ -750,11 +766,11 @@ int arrow(int x) {
 }
 int sliderLength() {return view==Full?106:view==Mini?80:64;}
 bool onSlider(int x,int y) {
-    return x>=13 && x<sliderLength()+29 && y>=height-33 && y<height-9;
+    return x>=13 && x<sliderLength()+29 && y>=bodyHeight()-33 && y<bodyHeight()-9;
 }
 wstring opacityHint() {return L"위젯 투명도 "+to_wstring(transparency)+L"%";}
 void paintRefresh() {
-    int cy=height-21;
+    int cy=bodyHeight()-21;
     if(current<0 || visibleSource()==noSource) {
         label(L"↻",width-42,cy-13,30,26,4,canRefresh()?colors().text:light?RGB(137,147,160):RGB(105,105,105),DT_CENTER);
         return;
@@ -772,7 +788,7 @@ void paintRefresh() {
 void spinRefresh() {
     if(compactMini || visibleSource()==noSource) return;
     if(current<0 || schedule.paused() || !buffer.dc || GetUpdateRect(win,nullptr,FALSE)) return;
-    int left=width-38,top=height-32;
+    int left=width-38,top=bodyHeight()-32;
     box(left,top,22,22,colors().background);
     paintRefresh();
     HDC dc=GetDC(win);
@@ -1113,7 +1129,7 @@ void paintTaskRow() {
 }
 void paintControls(time_t now) {
     paintHeader();
-    int bottom=height-21,rail=sliderLength();
+    int bottom=bodyHeight()-21,rail=sliderLength();
     box(21,bottom-1,rail,3,light?colors().rail:RGB(97,97,97),2);
     box(17+rail*transparency/80,bottom-4,9,9,colors().accent,5);
     if(sliding) label((to_wstring(transparency)+L"%").c_str(),21,bottom+5,rail,14,6,colors().text,DT_CENTER);
@@ -1129,11 +1145,106 @@ void paintControls(time_t now) {
         label(L"›",width-gutter,center-18,gutter,36,7,colors().text,DT_CENTER);
     }
 }
+wstring memoryValue(bool tooltip) {
+    if(!memory.total) return tooltip?L"메모리 정보를 가져올 수 없습니다":L"—";
+    wchar_t pct[24];
+    percent(pct,memory.ratio());
+    wstring prefix=memory.approximate?L"약 ":L"";
+    if(!tooltip) return prefix+(memoryPercent?wstring(pct):memorySize(memory.bytes));
+    wstring scope=memoryScope==MemoryScope::PC?L"PC 전체":memoryScope==MemoryScope::AI?
+        L"AI 프로그램 전체 (위젯 포함)":L"AI Meter Widget";
+    return scope+L" 메모리 사용량\n"+prefix+memorySize(memory.bytes)+L" / "+memorySize(memory.total)+L"  ("+pct+L")";
+}
+void paintMemoryChip(int x,int y,COLORREF face) {
+    auto ink=colors().text;
+    box(x,y,13,7,ink,2);
+    box(x+1,y+1,11,5,face,1);
+    for(int i:{2,6,10}) box(x+i,y+2,1,3,ink);
+    for(int i:{2,4,8,10}) box(x+i,y+7,1,2,ink);
+}
+void paintMemory() {
+    if(!memoryHeight()) return;
+    int y=memoryTop(),start=memoryInset()+23,right=width-memoryInset();
+    auto value=memoryValue(false);
+    SIZE size{};
+    SelectObject(buffer.dc,fonts[8]);
+    GetTextExtentPoint32W(buffer.dc,value.c_str(),int(value.size()),&size);
+    int end=right-unit(size.cx)-10;
+    auto face=light?RGB(226,231,238):RGB(22,22,22);
+    box(0,y,width,memoryRowHeight,face);
+    paintMemoryChip(memoryChipCenter()-6,y+5,face);
+    double ratio=memory.ratio();
+    auto tone=ratio>=90?colors().critical:ratio>=80?colors().warning:colors().accent;
+    box(start,y+8,end-start,4,light?RGB(188,197,210):colors().rail,2);
+    if(ratio>0) box(start,y+8,max(1,int(std::round((end-start)*min(100.0,ratio)/100))),4,tone,2);
+    label(value.c_str(),end+2,y,right-end-2,memoryRowHeight,8,ratio>=80?tone:colors().strong,DT_RIGHT);
+}
+void refreshMemory() {
+    if(!memoryHeight() || schedule.paused()) return;
+    auto next=testing?MemoryReading{24*MiB,32*GiB}:measureMemory(memoryScope);
+    bool changed=next.bytes!=memory.bytes || next.total!=memory.total || next.approximate!=memory.approximate;
+    memory=next;
+    if(changed) invalidate();
+}
+// A transparent window receives no mouse moves. Track only the chip, without
+// intercepting clicks or activating the window below the pointer.
+HWND chipTip=nullptr;
+TOOLINFOW chipInfo{};
+wstring chipText;
+ULONGLONG chipEntered=0;
+void hideChipTip() {
+    chipEntered=0;
+    if(chipTip) {
+        DestroyWindow(chipTip);
+        chipTip=nullptr;
+        chipText.clear();
+    }
+}
+void trackChipAt(int x,int y,ULONGLONG now) {
+    if(!compactMini || schedule.paused() || !IsWindowEnabled(win) || !onMemoryIcon(x,y)) {
+        hideChipTip();
+        return;
+    }
+    if(!chipEntered) chipEntered=now;
+    if(now-chipEntered<350) return;
+    auto text=memoryValue(true);
+    if(chipTip && text==chipText && IsWindowVisible(chipTip)) return;
+    chipText=text;
+    chipInfo.lpszText=chipText.data();
+    if(!chipTip) {
+        chipTip=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE,TOOLTIPS_CLASSW,nullptr,
+            WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,0,0,0,0,win,nullptr,GetModuleHandleW(nullptr),nullptr);
+        chipInfo.cbSize=TTTOOLINFOW_V2_SIZE;chipInfo.hwnd=win;chipInfo.uId=1;
+        chipInfo.uFlags=TTF_TRACK|TTF_TRANSPARENT;
+        if(!SendMessageW(chipTip,TTM_ADDTOOLW,0,LPARAM(&chipInfo))) {hideChipTip();return;}
+        SendMessageW(chipTip,TTM_SETMAXTIPWIDTH,0,px(350));
+    } else SendMessageW(chipTip,TTM_UPDATETIPTEXTW,0,LPARAM(&chipInfo));
+    POINT anchor{px(memoryChipCenter()),px(height+2)};
+    ClientToScreen(win,&anchor);
+    SendMessageW(chipTip,TTM_TRACKPOSITION,0,MAKELPARAM(anchor.x,anchor.y));
+    SendMessageW(chipTip,TTM_TRACKACTIVATE,TRUE,LPARAM(&chipInfo));
+}
+void trackChipTip() {
+    POINT p;
+    if(GetCursorPos(&p) && ScreenToClient(win,&p)) trackChipAt(unit(p.x),unit(p.y),GetTickCount64());
+    else hideChipTip();
+}
+void syncMemory() {
+    KillTimer(win,MemoryTimer);
+    KillTimer(win,MemoryHover);
+    hideChipTip();
+    if(memoryHeight() && !schedule.paused()) {
+        refreshMemory();
+        if(!testing) SetTimer(win,MemoryTimer,5000,nullptr);
+        if(compactMini && tip) SetTimer(win,MemoryHover,200,nullptr);
+    }
+}
 void paintContents() {
     lines.clear();hits.clear();
     box(0,0,width,height,compactMini?colors().card:colors().background);
     auto now=time(nullptr);
     paintTaskRow();
+    paintMemory();
     if(!compactMini) paintControls(now);
     if(view==Simple) {paintSimple();return;}
     int saved=SaveDC(buffer.dc);
@@ -1556,6 +1667,7 @@ void beginPoll(bool force) {
     if(pending) nextSource();else armPoll();
 }
 void pauseOrResume() {
+    syncMemory();
     refreshPulse();
     updateWatches();
     syncRefresh();
@@ -1570,6 +1682,7 @@ void pauseOrResume() {
 }
 void setPassThrough(bool enabled);
 void settingsChanged(const wstring& command) {
+    if(readMemoryOption(command)) {syncMemory();layout();deferSave();return;}
     if(readPulseOption(command)) {refreshPulse();deferSave();return;}
     if(command==L"alerts=connected") {reportRegistration(true,true);return;}
     if(command==L"sound=on" || command==L"sound=off") {
@@ -1715,6 +1828,8 @@ void openSettings(bool connect=false) {
     auto args=L"--settings "+to_wstring(GetCurrentProcessId())+L" "+to_wstring(INT_PTR(win))+L" --native";
     if(connect) args+=L" --connect-ai";
     args+=L" transparency="+to_wstring(transparency);
+    args+=L" ";args+=memoryKeys[int(memoryScope)];
+    if(memoryPercent) args+=L" memoryUnit=percent";
     args+=L" widgetPulse="+to_wstring(widgetPulse)+L" trayPulse="+to_wstring(trayPulse);
     if(theme==Theme::Light) args+=L" --light";
     if(theme==Theme::System) args+=L" --system-theme";
@@ -1735,7 +1850,7 @@ bool applyPassThrough(bool enabled) {
     auto style=GetWindowLongPtrW(win,GWL_EXSTYLE);
     if(bool(style&WS_EX_TRANSPARENT)!=enabled &&
        SetWindowLongPtrW(win,GWL_EXSTYLE,style^WS_EX_TRANSPARENT)) {
-        if(tip) SendMessageW(tip,TTM_ACTIVATE,!enabled,0);
+        if(tip) SendMessageW(tip,TTM_POP,0,0);
         if(enabled) {
             beforePass=view;
             view=Mini;
@@ -1748,6 +1863,7 @@ bool applyPassThrough(bool enabled) {
 void setPassThrough(bool enabled) {
     if(applyPassThrough(enabled)) {
         layout();
+        syncMemory();
         save();
         UpdateWindow(win);
         if(activeMenu) CheckMenuItem(activeMenu,TogglePassThrough,MF_BYCOMMAND|(enabled?MF_CHECKED:MF_UNCHECKED));
@@ -1799,6 +1915,7 @@ int pageStep(int x) {
     return 0;
 }
 wstring hint(int x,int y) {
+    if(onMemoryRow(y)) return onMemoryIcon(x,y)?memoryValue(true):L"";
     if(onTaskRow(y)) {
         if(taskList==TaskList::Closed) return taskHint();
         if(auto item=entryAt(y)) return x>=width-44?L"확인 처리":taskHint(item);
@@ -1845,7 +1962,7 @@ void syncRefresh() {
         SetTimer(win,Cooldown,UINT((refreshReady-now-1)%1000+1),nullptr);
     POINT p;
     if(tip && GetCursorPos(&p) && WindowFromPoint(p)==win && ScreenToClient(win,&p)
-            && unit(p.x)>=width-42 && unit(p.y)>=height-controlHeight) {
+            && unit(p.x)>=width-42 && unit(p.y)>=bodyHeight()-controlHeight && unit(p.y)<bodyHeight()) {
         updateTip(refreshStatus());
         SetCursor(LoadCursorW(nullptr,canRefresh()?IDC_HAND:IDC_ARROW));
     }
@@ -1869,7 +1986,7 @@ void mouseMove(int x,int y) {
     }
     if(onTaskRow(y) || (y>=header && y<height-footer && arrow(x)) ||
         (y<header && (x>=width-scopeOffset || (x>=metricStart && x<metricStart+56 && visibleSource()!=noSource))) ||
-        (y>=height-footer && ((x>=width-42 && canRefresh()) || onSlider(x,y))))
+        (y>=bodyHeight()-controlHeight && y<bodyHeight() && ((x>=width-42 && canRefresh()) || onSlider(x,y))))
         SetCursor(LoadCursorW(nullptr,IDC_HAND));
 }
 void browse(int step) {
@@ -1942,6 +2059,7 @@ void click(int x,int y,bool twice) {
     if(y>=height-footer && now<navUntil && abs(x-navX)<=GetSystemMetrics(SM_CXDOUBLECLK)
        && abs(y-navY)<=GetSystemMetrics(SM_CYDOUBLECLK)) return;
     navUntil=0;
+    if(onMemoryRow(y)) return;
     if(onTaskRow(y)) {if(!twice) clickTasks(x,y);return;}
     if(y<header) {
         if(x>=width-menuOffset) popup();
@@ -2173,6 +2291,8 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
+        if(wp==MemoryHover) {trackChipTip();return 0;}
+        if(wp==MemoryTimer) {refreshMemory();return 0;}
         if(wp==RestorePosition) {
             KillTimer(win,RestorePosition);
             layout(true);
@@ -2218,8 +2338,8 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             }
             paintTrack(now);
             HDC dc=GetDC(win);
-            int x=px(trackLeft()),y=px(height-15);
-            BitBlt(dc,x,y,px(trackLeft()+track)-x,px(height-12)-y,buffer.dc,x,y,SRCCOPY);
+            int x=px(trackLeft()),y=px(bodyHeight()-15);
+            BitBlt(dc,x,y,px(trackLeft()+track)-x,px(bodyHeight()-12)-y,buffer.dc,x,y,SRCCOPY);
             ReleaseDC(win,dc);
             armClock();
         }
@@ -2382,7 +2502,8 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     InitCommonControlsEx(&init);
     tip=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
         CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,win,nullptr,app,nullptr);
-    tipInfo.cbSize=sizeof(tipInfo);tipInfo.hwnd=win;
+    // The widget also runs with Windows common controls v5.
+    tipInfo.cbSize=TTTOOLINFOW_V2_SIZE;tipInfo.hwnd=win;
     tipInfo.uFlags=TTF_SUBCLASS|TTF_IDISHWND;tipInfo.uId=UINT_PTR(win);
     tipInfo.lpszText=tipText.data();
     SendMessageW(tip,TTM_ADDTOOLW,0,LPARAM(&tipInfo));
@@ -2401,6 +2522,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     else if(!MonitorFromPoint({px(preferredPosition->x),px(preferredPosition->y)},MONITOR_DEFAULTTONULL))
         SetTimer(win,RestorePosition,10000,nullptr);
     ShowWindow(win,SW_SHOWNOACTIVATE);
+    syncMemory();
     updateWatches();
     armPoll();
     checkAlertMotion();

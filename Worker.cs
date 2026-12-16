@@ -21,9 +21,10 @@ static class Worker {
             WatchTabs(new IntPtr(long.Parse(args[1])));
             return;
         }
-        if(args.Length==1 && args[0]=="--console-id") {
+        if(args.Length==1 && (args[0]=="--console-id" || args[0]=="--tab-id")) {
+            string key=args[0]=="--tab-id"?TerminalTab.DirectId():TerminalTab.ConsoleId();
             using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)))
-                output.WriteLine(TerminalTab.ConsoleId());
+                output.WriteLine(key);
             return;
         }
         if(args.Length==2 && args[0]=="--select-tab") {
@@ -106,12 +107,13 @@ static class Worker {
             string line=mode=="--codex-hook"?CodexStatusLine(json,stamp):TerminalStatusLine(mode,json,stamp);
             if(line==null) return;
             var tab=Environment.GetEnvironmentVariable("AIMETER_TAB");
-            if(String.IsNullOrEmpty(tab) && (line.StartsWith("done\t") || line.StartsWith("approval\t") ||
-                line.StartsWith("input\t") || line.StartsWith("error\t"))) {
+            bool alert=line.StartsWith("done\t") || line.StartsWith("approval\t") ||
+                line.StartsWith("input\t") || line.StartsWith("error\t");
+            if(String.IsNullOrEmpty(tab) && (alert || line.StartsWith("submit\t")))
                 tab=TerminalTab.DirectId();
-                if(tab.StartsWith("u") && TerminalTab.Selected(TerminalTab.ForegroundTerminal())==tab)
-                    tab="f"+tab.Substring(1);
-            }
+            if(alert && !String.IsNullOrEmpty(tab) && tab.StartsWith("u") &&
+                TerminalTab.Selected(TerminalTab.ForegroundTerminal())==tab)
+                tab="f"+tab.Substring(1);
             if(System.Text.RegularExpressions.Regex.IsMatch(tab??"",@"\A([0-9a-f]{12}|[cuf][0-9a-f]{32})\z"))
                 line+="\t"+tab;
             SendLine(window,0x41494D31,line);

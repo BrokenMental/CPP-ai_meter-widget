@@ -146,6 +146,7 @@ try {
         return $bounds.Height
     }
     $scale=$full/316
+    $memoryHeight=20
     $one=Get-MeterHeight
     if(![MeterWindow]::Relay($handle,"done`tClaude:demo`ta`tDashboard`t$($stamp-600000000)")){throw 'Second alert dropped'}
     if((Get-MeterHeight) -le $one+70*$scale){throw 'Two alerts did not expand'}
@@ -158,10 +159,10 @@ try {
     if([Math]::Abs($stack-$one-6*$scale) -gt 1){throw 'Alert preview did not fold'}
     Start-Sleep -Milliseconds 550
     Save-MeterPreview 'native-task-stack' | Out-Null
-    Send-MeterEvent 0x201 1 (($stack-[int](60*$scale))*65536+[int](60*$scale))
+    Send-MeterEvent 0x201 1 (($stack-[int]((60+$memoryHeight)*$scale))*65536+[int](60*$scale))
     Start-Sleep -Milliseconds 3200
     if((Get-MeterHeight) -ne $expanded){throw 'Manual task list folded'}
-    Send-MeterEvent 0x201 1 (($expanded-[int](138*$scale))*65536+[int](290*$scale))
+    Send-MeterEvent 0x201 1 (($expanded-[int]((138+$memoryHeight)*$scale))*65536+[int](290*$scale))
     if([Math]::Abs((Get-MeterHeight)-$expanded+40*$scale) -gt 1){throw 'Read failed'}
     Start-Sleep -Milliseconds 150
     Save-MeterPreview 'native-task-next' | Out-Null
@@ -221,7 +222,7 @@ try {
     Switch-MeterTheme Light Dark
     $bounds=[Drawing.Rectangle]::Empty
     [void][MeterWindow]::GetClientRect($handle,[ref]$bounds)
-    $sliderY=($bounds.Height-[int](21*$full/316))*65536
+    $sliderY=($bounds.Height-[int]((21+$memoryHeight)*$scale))*65536
     $leftPoint=$sliderY+[int](21*$full/316)
     Send-MeterEvent 0x201 1 $leftPoint
     Send-MeterEvent 0x200 1 ($sliderY+[int](74*$full/316))
@@ -271,7 +272,7 @@ try {
     Save-MeterPreview 'native-mini-pass' | Out-Null
     $compact=[Drawing.Rectangle]::Empty
     [void][MeterWindow]::GetClientRect($handle,[ref]$compact)
-    if([Math]::Abs($compact.Height-72*$mini/260) -gt 1){throw 'Mini pass-through height'}
+    if([Math]::Abs($compact.Height-(72+$memoryHeight)*$mini/260) -gt 1){throw 'Mini pass-through height'}
     Send-MeterEvent 0x111 5
     Start-Sleep -Milliseconds 200
     Save-MeterPreview 'native-mini-back' | Out-Null
@@ -358,6 +359,21 @@ try {
     $openTab=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'OpenCodexTab'))
     $connect=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'ConnectAi'))
     if($openTab -or !$connect){throw 'Expected only the batch alert button'}
+    function Get-MemoryChoice([string]$name) {
+        $radio=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,"Memory$name"))
+        if(!$radio -or $radio.Current.IsOffscreen){throw "Missing memory option $name"}
+        $radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    }
+    if(!(Get-MemoryChoice Widget).Current.IsSelected -or !(Get-MemoryChoice Size).Current.IsSelected){throw 'Memory defaults'}
+    $withMemory=Get-MeterHeight
+    (Get-MemoryChoice Off).Select()
+    Start-Sleep -Milliseconds 300
+    if([Math]::Abs($withMemory-(Get-MeterHeight)-$memoryHeight*$scale) -gt 1){throw 'Memory row still visible'}
+    (Get-MemoryChoice AI).Select()
+    (Get-MemoryChoice PC).Select()
+    (Get-MemoryChoice Percent).Select()
+    Start-Sleep -Milliseconds 300
+    if($withMemory -ne (Get-MeterHeight)){throw 'Memory row not restored'}
     function Get-PulseChoice([string]$key,[int]$seconds) {
         $radio=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,"$key-$seconds"))
         if(!$radio -or $radio.Current.IsOffscreen){throw "Missing option $key-$seconds"}
@@ -373,6 +389,9 @@ try {
     $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     for($i=0;$i -lt 50 -and ![MeterWindow]::IsWindowEnabled($handle);$i++){Start-Sleep -Milliseconds 100}
     $window=Open-MeterSettings
+    if(!(Get-MemoryChoice PC).Current.IsSelected -or !(Get-MemoryChoice Percent).Current.IsSelected){throw 'Lost memory preferences'}
+    (Get-MemoryChoice Widget).Select()
+    (Get-MemoryChoice Size).Select()
     if(!(Get-PulseChoice 'widgetPulse' 5).Current.IsSelected -or !(Get-PulseChoice 'trayPulse' 30).Current.IsSelected){
         throw 'Separate pulse choices did not survive reopening settings'
     }

@@ -399,6 +399,23 @@ static class Settings {
                 </ControlTemplate>");
             ((Grid)dialog.FindName("Header")).MouseLeftButtonDown+=delegate {dialog.DragMove();};
             ConfigureTransparency(dialog,args);
+            var units=(FrameworkElement)dialog.FindName("MemoryUnits");
+            var scopes=new[]{"off","widget","ai","pc"};
+            var buttons=new[]{"MemoryOff","MemoryWidget","MemoryAI","MemoryPC"};
+            int selectedScope=Array.FindIndex(scopes,v=>args.Contains("memory="+v));
+            units.IsEnabled=selectedScope!=0;
+            for(int i=0;i<scopes.Length;i++) {
+                var scope=scopes[i];
+                var button=(RadioButton)dialog.FindName(buttons[i]);
+                button.IsChecked=i==(selectedScope<0?1:selectedScope);
+                button.Checked+=delegate {units.IsEnabled=scope!="off";Emit("memory="+scope);};
+            }
+            var size=(RadioButton)dialog.FindName("MemorySize");
+            var percent=(RadioButton)dialog.FindName("MemoryPercent");
+            percent.IsChecked=args.Contains("memoryUnit=percent");
+            size.IsChecked=percent.IsChecked!=true;
+            size.Checked+=delegate {Emit("memoryUnit=size");};
+            percent.Checked+=delegate {Emit("memoryUnit=percent");};
             ConfigureStartup(dialog,(CheckBox)dialog.FindName("Startup"));
             var remaining=(RadioButton)dialog.FindName("Remaining");
             var usage=(RadioButton)dialog.FindName("Used");

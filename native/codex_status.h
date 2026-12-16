@@ -44,15 +44,14 @@ std::vector<std::wstring> menuSessions;
 
 bool readFocusedTab(const std::wstring& tab) {
     if(tab.empty()) return false;
-    CodexStatus* found=nullptr;
+    // Focus identifies the tab or console, which can host several sessions.
+    bool changed=false;
     for(auto& item:codexStatuses) {
-        if(item.tabTitle()!=tab || item.event==L"end") continue;
-        if(found) return false;
-        found=&item;
+        if(!item.unread || item.event==L"end" || item.tabTitle()!=tab) continue;
+        item.unread=false;
+        changed=true;
     }
-    if(!found || !found->unread) return false;
-    found->unread=false;
-    return true;
+    return changed;
 }
 
 int alertKind(const std::wstring& event) {
@@ -125,6 +124,8 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
             return false;
         if(event!=L"submit" && event!=L"end" &&
            (prior->event==L"done" || prior->event==L"interrupt" || prior->event==L"end")) return false;
+        // Work hooks often have no console. A new submission may resume in another tab.
+        if(tab.empty() && event!=L"submit" && event!=L"end") tab=prior->tab;
         if(turn.empty()) turn=prior->turn;
         repeated=prior->turn==turn && prior->event==event;
         if(repeated) {unread=prior->unread;received=prior->received;}
