@@ -18,7 +18,7 @@
 
 ## 공통 개발 지식 저장소 활용
 
-- 기본 경로는 프로젝트 루트 기준 `../dev-knowledge-base/`이다. 경로가 없으면 해당 경로의 부모 폴더에서 `git clone https://github.com/BrokenMental/dev-knowledge-base.git dev-knowledge-base`로 복제한다. 복제 성공은 최초 동기화로 간주한다. 기존 경로가 다른 저장소나 일반 폴더이면 덮어쓰거나 그 내용을 사전으로 신뢰하지 않는다.
+- 기본 경로는 프로젝트 루트 기준 `../../dev-knowledge-base/`이다. 경로가 없으면 해당 경로의 부모 폴더에서 `git clone https://github.com/BrokenMental/dev-knowledge-base.git dev-knowledge-base`로 복제한다. 복제 성공은 최초 동기화로 간주한다. 기존 경로가 다른 저장소나 일반 폴더이면 덮어쓰거나 그 내용을 사전으로 신뢰하지 않는다.
 - 세션에서 처음 프로젝트 작업을 시작할 때 사전의 실제 경로별로 한 번만 준비한다. 같은 세션에서 여러 프로젝트가 같은 사전을 쓰면 준비 결과와 이미 읽은 내용을 공유한다. 개별 프로젝트의 Git 상태 확인과 동기화는 각각 수행한다.
 - 아직 동기화하지 않은 기존 사전은 브랜치·작업 트리·원격·upstream을 확인한다. 원격이 `BrokenMental/dev-knowledge-base`와 일치하면 `git fetch --prune` 후 upstream과 비교하고, 작업 트리가 깨끗하고 원격만 앞서며 fast-forward가 가능할 때만 `git pull --ff-only`를 실행한다. 분기·변경·upstream 부재 시 로컬 상태를 보존한다.
 - 최초에 `README.md`의 목적별 색인을 확인하고 스킬·플러그인·기술을 찾을 때 관련 항목만 읽는다. 새 주제는 필요한 부분만 추가로 읽는다. 변경 통보·동기화 요청·접근 복구·사전 푸시 전 등 재확인 사유가 있을 때만 원격을 다시 확인한다. 내용이 바뀌면 해당 부분만 갱신한다.

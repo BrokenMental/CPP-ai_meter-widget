@@ -53,7 +53,7 @@
 Windows Terminal에서 사용하는 PowerShell의 프로필에 아래 한 줄을 추가할 수 있다. 경로는 압축을 푼 신뢰할 수 있는 폴더에 맞춘다. Windows PowerShell 5.1과 PowerShell 7의 `$PROFILE`은 별도 파일이다. 제거하려면 추가한 줄을 지우고 새 탭을 연다.
 
 ```powershell
-if ($env:WT_SESSION -and (Test-Path -LiteralPath 'C:\dev\ai_meter\bin\codex-terminal.ps1')) { . 'C:\dev\ai_meter\bin\codex-terminal.ps1' }
+if ($env:WT_SESSION -and (Test-Path -LiteralPath 'C:\dev\project\ai_meter\bin\codex-terminal.ps1')) { . 'C:\dev\project\ai_meter\bin\codex-terminal.ps1' }
 ```
 
 새 탭에서 `codex`, `agy`, `claude`, `copilot`을 인수 없이 실행하면 임시 제목으로 탭을 찾아 식별자를 전달한다. `codex resume`에도 적용한다. 나머지 CLI에서는 첫 인수가 `--resume` 또는 `--continue`일 때도 탭을 확인한다. 해당 옵션의 지원 여부는 설치된 CLI에 따라 다르다.
