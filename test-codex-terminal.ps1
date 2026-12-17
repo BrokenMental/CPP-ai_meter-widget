@@ -16,6 +16,7 @@ if($LASTEXITCODE){throw 'Mock helper build failed'}
 @'
 "$env:AIMETER_TAB|$($args -join '|')$(if($MyInvocation.ExpectingInput){'|'+($input -join '|')})"
 '@ | Set-Content "$dir\codex.ps1" -Encoding Ascii
+foreach ($name in 'agy','claude','copilot') {Copy-Item "$dir\codex.ps1" "$dir\$name.ps1"}
 $env:PATH=$dir
 $env:WT_SESSION=[guid]::NewGuid().ToString()
 $env:AIMETER_TAB='original'
@@ -27,5 +28,15 @@ if((codex resume 'two words') -cne "$key|--no-daemon|resume|two words"){throw 'R
 if((codex exec foo) -cne 'original|exec|foo'){throw 'Exec'}
 if((codex --version) -cne 'original|--version'){throw 'Version'}
 if(('pipe' | codex) -cne 'original||pipe'){throw 'Pipeline'}
+foreach ($name in 'agy','claude','copilot') {
+    if ((& $name) -cne "$key|") {throw "$name launch"}
+    if ((& $name --resume 'two words') -cne "$key|--resume|two words") {throw "$name resume"}
+    if ((& $name --version) -cne 'original|--version') {throw "$name version"}
+    if (('pipe' | & $name) -cne 'original||pipe') {throw "$name pipeline"}
+}
+function global:agy { 'existing' }
+Set-Alias -Name claude -Value Get-Date
+. "$dir\codex-terminal.ps1"
+if ((agy) -ne 'existing' -or (Get-Alias claude).Definition -ne 'Get-Date') {throw 'Shell override'}
 if($env:AIMETER_TAB -ne 'original'){throw 'Leaked tab'}
 "PowerShell $($PSVersionTable.PSVersion) passed"

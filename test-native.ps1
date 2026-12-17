@@ -1,4 +1,4 @@
-param([string]$OutDir='bin')
+param([string]$OutDir='bin',[switch]$TerminalTabs,[switch]$LocalHooks)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $previewDir=(New-Item -ItemType Directory -Force (Join-Path $OutDir 'build\previews')).FullName
@@ -20,6 +20,7 @@ public static class MeterWindow {
  [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr w,int index);
  [DllImport("user32.dll", EntryPoint="GetClassLongPtrW")] public static extern IntPtr GetClassLongPtr(IntPtr w,int index);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode,EntryPoint="FindWindowW")] public static extern IntPtr ByClass(string cls,IntPtr title);
  [DllImport("user32.dll")] public static extern uint GetMenuItemID(IntPtr menu,int pos);
  [DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr menu,uint id,uint flags);
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
@@ -29,6 +30,9 @@ public static class MeterWindow {
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
  [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr w);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w,IntPtr dc,uint flags);
+ [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr w);
+ [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr w,IntPtr dc);
+ [DllImport("gdi32.dll")] public static extern uint GetPixel(IntPtr dc,int x,int y);
 }
 '@ -ReferencedAssemblies System.Drawing
 [void][MeterWindow]::SetProcessDPIAware()
@@ -80,7 +84,10 @@ function Save-MeterPreview([string]$Name) {
     $image=[Drawing.Bitmap]::new($rect.Width,$rect.Height,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
     $graphics=[Drawing.Graphics]::FromImage($image)
     $dc=$graphics.GetHdc()
-    try {if(![MeterWindow]::PrintWindow($handle,$dc,3)){throw 'PrintWindow failed'}}
+    try {
+        $flags=if($Name -in 'memory-widget','memory-all','memory-codex'){1}else{3}
+        if(![MeterWindow]::PrintWindow($handle,$dc,$flags)){throw 'PrintWindow failed'}
+    }
     finally {$graphics.ReleaseHdc($dc);$graphics.Dispose()}
     $image.Save("$previewDir\$Name.png",[Drawing.Imaging.ImageFormat]::Png)
     if($Name -in 'native-mini-single','native-mini-back'){
@@ -112,7 +119,11 @@ function Save-MeterPreview([string]$Name) {
         $appsLight=[Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize','AppsUseLightTheme',0)
         if(($bg.R -ge 220) -ne [bool]$appsLight){throw 'Windows app color mismatch'}
     }
-    if($bg.R -eq 0){throw 'Empty preview image'}
+    if($bg.R -eq 0){
+        $surface=[MeterWindow]::GetDC($handle)
+        try {throw "Empty $Name preview, visible $([MeterWindow]::IsWindowVisible($handle)), client pixel $([MeterWindow]::GetPixel($surface,10,10))"}
+        finally {[void][MeterWindow]::ReleaseDC($handle,$surface)}
+    }
     return $rect.Width
 }
 if([MeterWindow]::FindWindow('AiMeterNative','AI Meter Widget preview') -ne [IntPtr]::Zero){throw 'Preview already running'}
@@ -137,6 +148,36 @@ try {
         $bitmap.Save("$previewDir\native-tray.png",[Drawing.Imaging.ImageFormat]::Png)
     } finally {$bitmap.Dispose()}
     $full=Save-MeterPreview 'native-full'
+    if($LocalHooks) {
+        $worker=[Reflection.Assembly]::LoadFile((Resolve-Path "$OutDir\AiMeterWidget.Forms.exe").Path).GetType('Worker')
+        $flags=[Reflection.BindingFlags]'Static,NonPublic'
+        foreach($name in 'codex','claude'){
+            $payload=[IO.File]::ReadAllText((Resolve-Path "$OutDir\$name-event.json").Path)
+            $time=[DateTime]::UtcNow.ToFileTimeUtc()
+            if($name -eq 'codex'){$line=$worker.GetMethod('CodexStatusLine',$flags).Invoke($null,@($payload,$time))}
+            else {$line=$worker.GetMethod('TerminalStatusLine',$flags).Invoke($null,@('--claude-hook',$payload,$time))}
+            if($line -notlike "done`t*" -or ![MeterWindow]::Relay($handle,$line)){throw "$name local Stop failed"}
+            $key=$line.Split("`t")[1]
+            if(![MeterWindow]::Relay($handle,"end`t$key`t`tDemo`t$($time+1)")){throw "$name Stop cleanup failed"}
+        }
+        'Codex and Claude local Stop fixtures passed'
+    }
+    Send-MeterEvent 0x111 9
+    $panel=[MeterWindow]::ByClass('AiMeterMemoryPreview',[IntPtr]::Zero)
+    if($panel -eq [IntPtr]::Zero){throw 'Memory window missing'}
+    Start-Sleep -Milliseconds 250
+    & {
+        $handle=$panel
+        $factor=(Save-MeterPreview 'memory-widget')/480
+        Send-MeterEvent 0x201 1 ([int](48*$factor)*65536+[int](205*$factor))
+        Save-MeterPreview 'memory-all' | Out-Null
+        Send-MeterEvent 0x201 1 ([int](365*$factor)*65536+[int](56*$factor))
+        Send-MeterEvent 0x100 37
+        Save-MeterPreview 'memory-codex' | Out-Null
+        Send-MeterEvent 0x100 27
+    }
+    if([MeterWindow]::IsWindowVisible($panel)){throw 'Memory window still open'}
+    if((Get-FileHash "$previewDir\memory-all.png").Hash -eq (Get-FileHash "$previewDir\memory-codex.png").Hash){throw 'Graph did not change'}
     $stamp=[DateTime]::UtcNow.ToFileTimeUtc()
     if(![MeterWindow]::Relay($handle,"input`tsession`tturn`tProject`t$($stamp-1200000000)")){throw 'Codex input event dropped'}
     Save-MeterPreview 'native-unread' | Out-Null
@@ -184,6 +225,9 @@ try {
     if(![MeterWindow]::Relay($handle,"work`tsecond`tturn`tAI Meter`t3")){throw 'Work event dropped'}
     if((Get-MeterHeight) -ne $one){throw 'Working row missing'}
     Save-MeterPreview 'native-working' | Out-Null
+    Start-Sleep -Milliseconds 1200
+    Save-MeterPreview 'native-elapsed' | Out-Null
+    if((Get-FileHash "$previewDir\native-working.png").Hash -eq (Get-FileHash "$previewDir\native-elapsed.png").Hash){throw 'Task time failed to advance'}
     if(![MeterWindow]::Relay($handle,"done`tsecond`tturn`tAI Meter`t4")){throw 'Done event dropped'}
     Save-MeterPreview 'native-complete' | Out-Null
     Start-Sleep -Milliseconds 650
@@ -200,6 +244,7 @@ try {
     Start-Sleep -Milliseconds 200
     $passWidth=Save-MeterPreview 'native-pass-light'
     $emptyPass=Get-MeterHeight
+    if($TerminalTabs){& "$PSScriptRoot\test-terminal-tabs.ps1"}
     foreach($id in 'one','two'){
         if(![MeterWindow]::Relay($handle,"done`t$id`tturn`tDemo`t$stamp")){throw 'Light alert dropped'}
         if($id -eq 'one'){
@@ -263,7 +308,8 @@ try {
     $menu=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$menuCondition)
     if(!$menu){throw 'Widget menu unavailable'}
     $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
-    $widgetCommands=0..7 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    $widgetCommands=0..8 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    if($widgetCommands[6] -ne 9){throw 'Memory menu missing'}
     if($widgetCommands[1] -ne 5 -or $widgetCommands[3] -ne 2){throw 'Widget pass-through or refresh missing'}
     Send-MeterEvent 0x1F
     Start-Sleep -Milliseconds 150
@@ -365,6 +411,34 @@ try {
         $radio.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
     }
     if(!(Get-MemoryChoice Widget).Current.IsSelected -or !(Get-MemoryChoice Size).Current.IsSelected){throw 'Memory defaults'}
+    function Get-LevelControl([string]$id) {
+        $element=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,$id))
+        if(!$element){throw "Missing memory color control $id"}
+        return $element
+    }
+    function Open-LevelPanel {
+        $panel=(Get-LevelControl MemoryColors).GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $panel.Expand()
+        Start-Sleep -Milliseconds 250
+        return $panel
+    }
+    $levelPanel=Open-LevelPanel
+    (Get-LevelControl Delay30).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    & { $handle=[IntPtr]$window.Current.NativeWindowHandle; Save-MeterPreview 'memory-colors' | Out-Null }
+    $valuePattern=[System.Windows.Automation.ValuePattern]::Pattern
+    $invokePattern=[System.Windows.Automation.InvokePattern]::Pattern
+    $first=(Get-LevelControl WidgetYellow).GetCurrentPattern($valuePattern)
+    if($first.Current.Value -ne '50'){throw 'Unexpected widget threshold'}
+    $first.SetValue('100')
+    if((Get-LevelControl LevelApply).Current.IsEnabled){throw 'Equal thresholds accepted'}
+    $first.SetValue('20')
+    $last=(Get-LevelControl PCRed).GetCurrentPattern($valuePattern)
+    $last.SetValue('101')
+    if((Get-LevelControl LevelApply).Current.IsEnabled){throw 'Invalid PC percentage accepted'}
+    $last.SetValue('95')
+    (Get-LevelControl LevelApply).GetCurrentPattern($invokePattern).Invoke()
+    Start-Sleep -Milliseconds 300
+    $levelPanel.Collapse()
     $withMemory=Get-MeterHeight
     (Get-MemoryChoice Off).Select()
     Start-Sleep -Milliseconds 300
@@ -390,6 +464,19 @@ try {
     for($i=0;$i -lt 50 -and ![MeterWindow]::IsWindowEnabled($handle);$i++){Start-Sleep -Milliseconds 100}
     $window=Open-MeterSettings
     if(!(Get-MemoryChoice PC).Current.IsSelected -or !(Get-MemoryChoice Percent).Current.IsSelected){throw 'Lost memory preferences'}
+    $levelPanel=Open-LevelPanel
+    if(!(Get-LevelControl Delay30).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected){throw 'Lost delay'}
+    $first=(Get-LevelControl WidgetYellow).GetCurrentPattern($valuePattern)
+    $last=(Get-LevelControl PCRed).GetCurrentPattern($valuePattern)
+    if($first.Current.Value -ne '20' -or $last.Current.Value -ne '95'){throw 'Lost color thresholds'}
+    (Get-LevelControl LevelReset).GetCurrentPattern($invokePattern).Invoke()
+    Start-Sleep -Milliseconds 200
+    if($first.Current.Value -ne '50' -or $last.Current.Value -ne '90'){throw 'Threshold reset failed'}
+    if(!(Get-LevelControl Delay0).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected){throw 'Delay reset failed'}
+    (Get-LevelControl LevelApply).GetCurrentPattern($invokePattern).Invoke()
+    Start-Sleep -Milliseconds 200
+    $levelPanel.Collapse()
+    'Memory threshold validation, apply, reopen and reset passed'
     (Get-MemoryChoice Widget).Select()
     (Get-MemoryChoice Size).Select()
     if(!(Get-PulseChoice 'widgetPulse' 5).Current.IsSelected -or !(Get-PulseChoice 'trayPulse' 30).Current.IsSelected){
@@ -416,7 +503,7 @@ try {
     if(!$menu){throw 'Tray menu unavailable while settings open'}
     $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
     if([MeterWindow]::GetMenuState($items,5,0) -band 8){throw 'Tray checkmark out of sync'}
-    $trayCommands=0..7 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    $trayCommands=0..8 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
     if(($trayCommands -join ',') -ne ($widgetCommands -join ',')){throw 'Widget and tray menus differ'}
     # Dispatch the menu's actual command without moving the user's pointer.
     $command=[MeterWindow]::GetMenuItemID($items,1)
@@ -486,7 +573,10 @@ try {
     $info.EnvironmentVariables['COPILOT_HOME']=$fixture
     $batch=[Diagnostics.Process]::Start($info)
     try {
-        $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$batch.Id)
+        # A tooltip can belong to the same process. Only search settings windows.
+        $condition=[System.Windows.Automation.AndCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$batch.Id),
+            [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Window))
         function Find-BatchControl([string]$id,[bool]$enabled=$true) {
             for($attempt=0;$attempt -lt 60;$attempt++){
                 Start-Sleep -Milliseconds 100
@@ -494,9 +584,14 @@ try {
                 if(!$element){$element=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$condition)}
                 if(!$element){continue}
                 $control=$element.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,$id))
+                if($control -and $control.Current.IsOffscreen){
+                    $scrollItem=$null
+                    if($control.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern,[ref]$scrollItem)){$scrollItem.ScrollIntoView()}
+                }
                 if($control -and !$control.Current.IsOffscreen -and $control.Current.IsEnabled -eq $enabled){return $control}
             }
-            throw "Missing batch control $id"
+            Save-BatchPreview 'batch-failure'
+            throw "Missing batch control $id (found=$([bool]$control), offscreen=$($control.Current.IsOffscreen), enabled=$($control.Current.IsEnabled))"
         }
         function Invoke-BatchControl([string]$id) {
             (Find-BatchControl $id).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()

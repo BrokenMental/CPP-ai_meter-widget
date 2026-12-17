@@ -166,11 +166,60 @@
                   <TextBlock Text="메모리 단위" VerticalAlignment="Center"/>
                   <Border HorizontalAlignment="Right" CornerRadius="8" Padding="2" Background="{DynamicResource MeterInset}">
                     <StackPanel Orientation="Horizontal">
-                      <RadioButton Name="MemorySize" Content="MB / GB" Padding="10,5"/>
-                      <RadioButton Name="MemoryPercent" Content="비율 (%)" Padding="10,5"/>
+                      <RadioButton Name="MemorySize" Content="MB / GB" Padding="10,5" ToolTip="위젯은 100 MB, AI 전체는 4 GB부터 사용량에 맞춰 막대 눈금이 커집니다."/>
+                      <RadioButton Name="MemoryPercent" Content="비율 (%)" Padding="10,5" ToolTip="막대와 숫자 모두 전체 RAM 대비 비율을 표시합니다."/>
                     </StackPanel>
                   </Border>
                 </DockPanel>
+                <Expander Name="MemoryColors" Header="메모리 막대 색상 기준" Margin="13,0,13,9" Foreground="{DynamicResource MeterText}">
+                  <StackPanel Margin="0,7,0,0">
+                    <TextBlock Text="첫 기준 미만은 초록색입니다. 각 기준부터 색이 바뀝니다." FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource MeterSecondary}"/>
+                    <UniformGrid Name="LevelGrid" Columns="4" Margin="0,6,0,4">
+                      <UniformGrid.Resources>
+                        <Style TargetType="TextBox">
+                          <Setter Property="MaxLength" Value="5"/>
+                          <Setter Property="Padding" Value="2,4"/>
+                          <Setter Property="Margin" Value="2"/>
+                          <Setter Property="TextAlignment" Value="Center"/>
+                          <Setter Property="Background" Value="{DynamicResource MeterInset}"/>
+                          <Setter Property="Foreground" Value="{DynamicResource MeterText}"/>
+                          <Setter Property="BorderBrush" Value="{DynamicResource MeterBorder}"/>
+                        </Style>
+                        <Style TargetType="TextBlock">
+                          <Setter Property="FontSize" Value="12"/>
+                          <Setter Property="VerticalAlignment" Value="Center"/>
+                          <Setter Property="TextAlignment" Value="Center"/>
+                        </Style>
+                      </UniformGrid.Resources>
+                      <TextBlock Text="범위"/>
+                      <TextBlock><Run Foreground="#DDB326">●</Run> 노랑</TextBlock>
+                      <TextBlock><Run Foreground="#ED8127">●</Run> 주황</TextBlock>
+                      <TextBlock><Run Foreground="#E54655">●</Run> 빨강</TextBlock>
+                      <TextBlock Text="위젯 MB"/>
+                      <TextBox Name="WidgetYellow"/><TextBox Name="WidgetOrange"/><TextBox Name="WidgetRed"/>
+                      <TextBlock Text="AI 전체 GB"/>
+                      <TextBox Name="AIYellow"/><TextBox Name="AIOrange"/><TextBox Name="AIRed"/>
+                      <TextBlock Text="PC 전체 %"/>
+                      <TextBox Name="PCYellow"/><TextBox Name="PCOrange"/><TextBox Name="PCRed"/>
+                    </UniformGrid>
+                    <DockPanel Margin="0,3,0,7" ToolTip="기준 이상으로 유지되면 색이 바뀝니다. 사용량이 내려가면 다음 측정에서 반영됩니다.">
+                      <TextBlock Text="상승 유지 시간" VerticalAlignment="Center" FontSize="12"/>
+                      <Border Background="{DynamicResource MeterInset}" CornerRadius="8" Padding="2" HorizontalAlignment="Right">
+                        <StackPanel Name="MemoryDelay" Orientation="Horizontal">
+                          <RadioButton Name="Delay0" Content="즉시" Tag="0" Padding="7,5"/>
+                          <RadioButton Name="Delay10" Content="10초" Tag="10" Padding="7,5"/>
+                          <RadioButton Name="Delay30" Content="30초" Tag="30" Padding="7,5"/>
+                          <RadioButton Name="Delay60" Content="1분" Tag="60" Padding="7,5"/>
+                        </StackPanel>
+                      </Border>
+                    </DockPanel>
+                    <TextBlock Name="LevelHint" TextWrapping="Wrap" FontSize="11" Foreground="{DynamicResource MeterSecondary}"/>
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,6,0,0">
+                      <Button Name="LevelReset" Style="{StaticResource ActionButton}" Content="기본값 복원" Height="28" Background="{DynamicResource MeterInset}" Foreground="{DynamicResource MeterText}"/>
+                      <Button Name="LevelApply" Style="{StaticResource ActionButton}" Content="적용" Height="28" Margin="6,0,0,0"/>
+                    </StackPanel>
+                  </StackPanel>
+                </Expander>
                 <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>
                 <CheckBox Name="PassThrough" Content="클릭 투과 모드" Tag="위젯 아래 창을 클릭합니다. 트레이에서도 해제 가능"/>
                 <Border Background="{DynamicResource MeterDivider}" Height="1" Margin="13,1"/>

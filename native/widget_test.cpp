@@ -204,6 +204,16 @@ static void testCodexStatuses() {
     DestroyMenu(empty);
     assert(!send(L"approval\tbroken"));
     assert(!send(L"approval\tbad/session\tturn-a\tAlpha\t1"));
+    assert(send(L"submit\tclock\ta\tDemo\t1"));
+    auto began=codexStatuses.front().started;
+    assert(began && codexStatuses.front().duration(began+204000)==L"03:24");
+    assert(send(L"work\tclock\ta\tDemo\t2"));
+    assert(codexStatuses.front().started==began && codexStatuses.front().duration(began+3601000)==L"1:00:01");
+    assert(send(L"done\tclock\ta\tDemo\t3"));
+    assert(codexStatuses.front().duration(began+7200000)==codexStatuses.front().duration());
+    codexStatuses.front().started=1;
+    assert(send(L"submit\tclock\tb\tDemo\t4") && codexStatuses.front().started>1);
+    codexStatuses.clear();
     assert(send(L"submit\tsession-a\tturn-a\tAlpha & Beta\t10"));
     assert(send(L"approval\tsession-a\tturn-a\tAlpha & Beta\t20"));
     assert(!send(L"submit\tsession-a\tturn-a\tAlpha & Beta\t21"));
@@ -252,7 +262,7 @@ static void testCodexStatuses() {
     assert(submenu && GetMenuItemCount(submenu)==4 && unreadCount()==1);
     wchar_t row[128]{};
     assert(GetMenuStringW(submenu,0,row,128,MF_BYPOSITION));
-    assert(wstring(row)==L"Codex · ● Alpha && Beta · ession-a · 답변 완료 · --:--");
+    assert(wstring(row).find(L"Codex · ● Alpha && Beta · ession-a · 답변 완료 · --:-- · ")==0);
     proc(nullptr,WM_COMMAND,markCodexRead,0);
     assert(!unreadCount() && !featuredTask());
     DestroyMenu(menu);
@@ -393,16 +403,113 @@ static void testMonitorRestore() {
     preferredPosition.reset();
 }
 
+static void testMemoryCache() {
+    HelperCache cache;
+    cache.started=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    assert(!cache.current() && cache.started);
+    cache.refreshAt=GetTickCount64()+60000;
+    assert(cache.current());
+    assert(SetEvent(cache.started) && !cache.current());
+    cache.refreshAt=GetTickCount64();
+    assert(!cache.current());
+
+    HANDLE self=nullptr;
+    assert(DuplicateHandle(GetCurrentProcess(),GetCurrentProcess(),GetCurrentProcess(),
+                           &self,0,FALSE,DUPLICATE_SAME_ACCESS));
+    auto finished=CreateEventW(nullptr,TRUE,TRUE,nullptr);
+    assert(finished);
+    cache.processes={finished,self};
+    MemoryReading reading;
+    cache.sample(reading);
+    assert(reading.bytes && cache.processes.size()==1 && cache.processes.front()==self);
+    cache.reset();
+    assert(!cache.started && cache.processes.empty() && !cache.refreshAt);
+}
+
+static void testMemoryLevels() {
+    MemoryHold hold;
+    hold.update(1,10,1000);
+    hold.update(3,10,6000);
+    assert(!hold.level);
+    hold.update(3,10,11000);
+    assert(hold.level==1);
+    hold.update(3,10,16000);
+    assert(hold.level==3);
+    hold.update(2,10,21000);
+    assert(hold.level==2);
+    hold.update(2,10,41000);
+    assert(!hold.level);
+    assert(!readMemoryOption(L"memoryDelay=42"));
+    for(int i=0;i<17280;i++) {
+        MemorySample sample;
+        sample.at=i*sampleMs;
+        recordMemory(sample);
+        recordMemory(sample);
+    }
+    assert(history.size()==721 && history.back().at-history.front().at==historyMs);
+    history.clear();
+    assert(formatLevels(defaultLevels)==L"50,100,200,2,4,8,60,80,90");
+    for(int scope=1;scope<=3;++scope) {
+        memoryScope=MemoryScope(scope);
+        auto step=scope==1?MiB:scope==2?GiB:100*MiB;
+        for(int i=0;i<3;++i) {
+            memory={defaultLevels[scope-1][i]*step-1,10000*MiB};
+            assert(memoryLevel()==i);
+            memory.bytes++;
+            assert(memoryLevel()==i+1);
+            memoryPercent=true;
+            assert(memoryLevel()==i+1);
+            memoryPercent=false;
+        }
+    }
+    for(auto bad:{L"1,2,3",L"0,2,3,2,4,8,60,80,90",L"1,2,3,1,1,2,60,80,90",
+                  L"1,2,3,1,2,3,60,80,101",L"10,20,30,2,4,8,60,x,90"})
+        assert(!readMemoryLevels(wstring(L"memoryLevels=")+bad) && memoryLevels==defaultLevels);
+    memoryScope=MemoryScope::Widget;
+    memory={};
+    assert(memoryLevel()==0);
+}
+
 int main() {
+    testMemoryLevels();
+    testMemoryCache();
     assert(memoryScope==MemoryScope::Widget && !memoryPercent);
-    assert(memoryProcess(L"Codex.exe",true) && !memoryProcess(L"codex.exe",false));
-    assert(memoryProcess(L"AiMeterWidget.Forms.exe",false) && !memoryProcess(L"node.exe",true));
+    assert(memoryGroup(L"Codex.exe",true)==CodexRam && memoryGroup(L"codex.exe",false)==SeriesCount);
+    assert(memoryGroup(L"AGY.exe",true)==AgyRam && memoryGroup(L"Antigravity.exe",true)==AgyRam);
+    assert(memoryGroup(L"Claude Desktop.exe",true)==ClaudeRam && memoryGroup(L"copilot.exe",true)==CopilotRam);
+    assert(memoryGroup(L"AiMeterWidget.Forms.exe",false)==WidgetRam && memoryGroup(L"node.exe",true)==SeriesCount);
+    for(auto name:{L"Claude.exe",L"agy.exe",L"Copilot.exe",L"Antigravity.exe",
+                   L"codex-code-mode-host.exe",L"codex-voice-host.exe",L"codex-command-runner.exe"})
+        assert(memoryGroup(name,true)!=SeriesCount && memoryGroup(name,false)==SeriesCount);
+    for(auto name:{L"chrome.exe",L"rg.exe",L"powershell.exe",L"python.exe"})
+        assert(memoryGroup(name,true)==SeriesCount);
+    memory={24*MiB,32*GiB};
+    assert(memoryAxis()==100*MiB && memoryValue(false)==L"24.0 / 100 MB");
+    memory.bytes=101*MiB;
+    assert(memoryAxis()==200*MiB);
+    memoryScope=MemoryScope::AI;
+    assert(memoryAxis()==4*GiB && memoryValue(false)==L"101.0 MB / 4 GB");
+    memory.bytes=5*GiB;
+    assert(memoryAxis()==8*GiB && memoryValue(false)==L"5.0 / 8 GB");
+    memoryPercent=true;
+    assert(memoryAxis()==32*GiB && memoryValue(false)==L"15.63%");
+    memoryPercent=false;
+    memoryScope=MemoryScope::PC;
+    assert(memoryAxis()==memory.total);
+    memoryScope=MemoryScope::Widget;
     for(auto scope:{MemoryScope::Widget,MemoryScope::AI,MemoryScope::PC}) {
-        auto actual=measureMemory(scope);
+        MemorySample point;
+        auto actual=measureMemory(scope,&point);
         assert(actual.total && actual.bytes && actual.bytes<=actual.total);
+        if(scope==MemoryScope::AI) {
+            auto sum=point.bytes[WidgetRam];
+            for(int i=CodexRam;i<SeriesCount;i++) sum+=point.bytes[i];
+            assert(sum==actual.bytes);
+        }
         printf("Memory scope %d valid (approximate=%d)\n",int(scope),int(actual.approximate));
     }
     memoryScope=MemoryScope::Off;
+    assert(!helpers.started && helpers.processes.empty() && !measureMemory(memoryScope).bytes);
     testCodexStatuses();
     win=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
         0,0,100,100,nullptr,nullptr,nullptr,nullptr);
@@ -487,13 +594,14 @@ int main() {
         assert(GetMenuItemID(menu,1)==TogglePassThrough);
         auto state=GetMenuState(menu,TogglePassThrough,MF_BYCOMMAND);
         assert(state!=UINT(-1) && bool(state&MF_CHECKED)==enabled);
-        assert(GetMenuItemCount(menu)==8);
+        assert(GetMenuItemCount(menu)==9);
         assert(GetMenuState(menu,2,MF_BYPOSITION)&MF_SEPARATOR);
         assert(GetMenuItemID(menu,3)==Refresh);
         assert(GetMenuItemID(menu,4)==ConnectAi);
         assert(GetSubMenu(menu,5));
-        assert(GetMenuItemID(menu,6)==(schedule.hidden?ShowWidget:Hide));
-        assert(GetMenuItemID(menu,7)==Exit);
+        assert(GetMenuItemID(menu,6)==MemoryView);
+        assert(GetMenuItemID(menu,7)==(schedule.hidden?ShowWidget:Hide));
+        assert(GetMenuItemID(menu,8)==Exit);
         DestroyMenu(menu);
         proc(win,WM_COMMAND,TogglePassThrough,0);
         assert(clickThrough()!=enabled);
@@ -547,6 +655,8 @@ int main() {
     dialog.close();
     settingsChanged(L"widgetPulse=10");
     settingsChanged(L"memory=ai");
+    settingsChanged(L"memoryLevels=10,20,30,1,3,5,50,75,100");
+    settingsChanged(L"memoryDelay=30");
     settingsChanged(L"memoryUnit=percent");
     assert(memoryHeight()==20 && onMemoryRow(memoryTop()+10) && !onTaskRow(memoryTop()+10));
     {
@@ -618,8 +728,14 @@ int main() {
     codexOptions&=~AlertSound;
     widgetPulse=trayPulse=untilRead;
     memoryScope=MemoryScope::Off;memoryPercent=false;
+    memoryLevels=defaultLevels;
+    memoryDelay=0;
     loadConfig();
+    assert(memoryDelay==30);
+    settingsChanged(L"memoryDelay=0");
     assert(memoryScope==MemoryScope::AI && memoryPercent);
+    assert(formatLevels(memoryLevels)==L"10,20,30,1,3,5,50,75,100");
+    memoryLevels=defaultLevels;
     settingsChanged(L"memory=off");
     settingsChanged(L"memoryUnit=size");
     assert(!startPassThrough);
@@ -735,15 +851,31 @@ int main() {
         memoryScope=MemoryScope::Widget;
         memory={24*MiB,32*GiB};
         layout();
+        auto priorLight=light;
+        for(bool bright:{false,true}) {
+            light=bright;
+            int level=0;
+            for(int amount:{24,50,101,200}) {
+                memory.bytes=amount*MiB;
+                paintAll();
+                assert(GetPixel(buffer.dc,px(memoryInset()+28),px(memoryTop()+10))==memoryTone(level++));
+            }
+        }
+        light=priorLight;
+        memory.bytes=24*MiB;
+        assert(hoverInterval()==350);
         trackChipAt(memoryChipCenter(),memoryTop()+10,100);
+        assert(!chipTip && hoverInterval()==100);
+        trackChipAt(memoryChipCenter(),memoryTop()+10,399);
         assert(!chipTip);
-        trackChipAt(memoryChipCenter(),memoryTop()+10,600);
-        assert(chipTip && IsWindowVisible(chipTip) && clickThrough());
+        trackChipAt(memoryChipCenter(),memoryTop()+10,400);
+        assert(chipTip && IsWindowVisible(chipTip) && clickThrough() && hoverInterval()==200);
         wchar_t title[180]{};
         GetWindowTextW(chipTip,title,180);
         assert(wstring(title).find(L"AI Meter Widget")!=wstring::npos && wstring(title).find(L"24.0 MB")!=wstring::npos);
+        assert(wstring(title).find(L"100.0 MB")!=wstring::npos);
         trackChipAt(width/2,memoryTop()+10,700);
-        assert(!chipTip && !chipEntered);
+        assert(!chipTip && !chipEntered && hoverInterval()==350);
         memoryScope=MemoryScope::Off;
         layout();
         paintAll();
@@ -1043,6 +1175,45 @@ int main() {
             if(scroll==maxScroll) assert(lines.back().row==&custom.rows.back());
         }
     }
+    // Suspend and unlock independently. A resume while locked must stay paused.
+    history.clear();
+    memoryScope=MemoryScope::Widget;
+    codexStatuses.clear();
+    codexStatuses.push_back({L"soak",L"t",L"Demo",L"work",1,false,L"",100,100});
+    syncTaskClock();
+    assert(taskTicking);
+    for(int i=0;i<100;i++) {
+        proc(win,WM_POWERBROADCAST,PBT_APMSUSPEND,0);
+        assert(schedule.suspended && !taskTicking);
+        proc(win,WM_WTSSESSION_CHANGE,WTS_SESSION_LOCK,0);
+        proc(win,WM_POWERBROADCAST,PBT_APMRESUMEAUTOMATIC,0);
+        assert(schedule.locked && !schedule.suspended && !taskTicking && history.empty());
+        proc(win,WM_WTSSESSION_CHANGE,WTS_SESSION_UNLOCK,0);
+        assert(!schedule.paused() && taskTicking && !history.empty());
+        history.clear();
+    }
+    codexStatuses.clear();
+    syncTaskClock();
+    assert(!taskTicking);
+    puts("Memory sampling and task timer resume passed");
+    MemorySample graph;
+    sampleUsage(MemoryScope::AI,graph);
+    graph.at=GetTickCount64();
+    recordMemory(graph);
+    auto choose=[](int x,int y) {MemoryPanel::procedure(win,WM_LBUTTONDOWN,0,MAKELPARAM(px(x),px(y)));};
+    for(int i=0;i<3;i++) {
+        choose(310+51*i,110);
+        assert(MemoryPanel::span==i);
+        for(int j=0;j<SeriesCount;j++) {
+            if(j<3) choose(50+150*j,44);
+            else choose(51,365+(j-3)*30);
+            assert(MemoryPanel::series==j);
+            MemoryPanel::paint(buffer.dc);
+            assert(GetPixel(MemoryPanel::surface.dc,px(10),px(10))==colors().background);
+        }
+    }
+    MemoryPanel::surface.reset();
+    puts("All seven memory series and three time ranges passed");
     buffer.reset();
     ReleaseDC(nullptr,dc);
     for(auto f:fonts) DeleteObject(f);

@@ -12,6 +12,13 @@ using System.Web.Script.Serialization;
 static class Worker {
     [STAThread]
     static void Main(string[] args) {
+        // The native widget listens only while measuring its own helpers.
+        try {
+            System.Threading.EventWaitHandle changed;
+            if(System.Threading.EventWaitHandle.TryOpenExisting(@"Local\AiMeterHelpersStarted",
+                System.Security.AccessControl.EventWaitHandleRights.Modify,out changed))
+                using(changed) changed.Set();
+        } catch(UnauthorizedAccessException) {} catch(IOException) {}
         if(args.Length==1 && args[0]=="--alert-registration") {
             bool registered=Meter.Sources.Any(name=>AiLauncher.Status(name)==AiLauncher.Registration.Registered);
             using(var output=Console.OpenStandardOutput()) output.WriteByte(registered?(byte)1:(byte)0);

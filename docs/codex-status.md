@@ -42,9 +42,13 @@
 | [Antigravity](https://antigravity.google/docs/hooks/?tab=ide) | 주 대화의 Stop | 개인 ~/.gemini/config/hooks.json을 앱과 IDE도 공유 |
 | [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-configuration) | agentStop | COPILOT_HOME 또는 ~/.copilot 아래 hooks/ai-meter-widget.json |
 
+네 CLI 모두 훅이 Windows Terminal 탭을 식별하면 해당 탭으로 돌아갈 때 그 탭의 미확인 표시를 지운다. Antigravity CLI(`agy`)에서 Gemini 모델을 사용해도 Antigravity 훅으로 처리한다. 별도 `gemini` 명령은 연결 대상에서 제외한다.
+
 도우미가 받은 이벤트에는 질문과 답변이 포함될 수 있다. 위젯에는 AI 이름과 상태, 세션·턴 ID, 프로젝트 폴더명, 시각과 탭 식별자만 전달한다. 대화를 저장하거나 외부로 보내지 않는다. 최근 64개 세션의 상태는 위젯 메모리에 유지된다.
 
-## PowerShell에서 Codex 탭 자동 연결
+경과 시간은 위젯이 제출 또는 작업 시작을 처음 받은 시점부터 잰다. 이어지는 작업 이벤트에서는 시작점을 유지한다. 대기나 완료 항목은 해당 신호를 받을 때까지 걸린 시간을 보여 준다. 같은 작업을 재개하면 승인 대기와 절전 시간을 포함해 표시하며 새 제출은 다시 시작한다. 완료만 전달된 세션은 경과 시간을 추정하지 않는다.
+
+## PowerShell에서 탭 자동 연결
 
 Windows Terminal에서 사용하는 PowerShell의 프로필에 아래 한 줄을 추가할 수 있다. 경로는 압축을 푼 신뢰할 수 있는 폴더에 맞춘다. Windows PowerShell 5.1과 PowerShell 7의 `$PROFILE`은 별도 파일이다. 제거하려면 추가한 줄을 지우고 새 탭을 연다.
 
@@ -52,7 +56,9 @@ Windows Terminal에서 사용하는 PowerShell의 프로필에 아래 한 줄을
 if ($env:WT_SESSION -and (Test-Path -LiteralPath 'C:\dev\ai_meter\bin\codex-terminal.ps1')) { . 'C:\dev\ai_meter\bin\codex-terminal.ps1' }
 ```
 
-새 탭에서 `codex` 또는 `codex resume`을 실행하면 시작 전에 임시 제목으로 탭을 찾아 식별자를 전달하고 `--no-daemon`으로 실행한다. 공유 서버가 계속 실행 중이면 탭별 메모리 사용량이 늘 수 있다. 기존 대화는 `codex resume`에서 선택한다. 사용 중인 CLI에는 소급 적용되지 않는다. 인수 없이 시작하거나 첫 인수가 `resume`인 경우에 적용하며 파이프 입력, 다른 하위 명령, 명시적인 `--no-daemon`은 그대로 전달한다. 기존 codex 함수나 별칭이 있으면 등록을 건너뛴다.
+새 탭에서 `codex`, `agy`, `claude`, `copilot`을 인수 없이 실행하면 임시 제목으로 탭을 찾아 식별자를 전달한다. `codex resume`에도 적용한다. 나머지 CLI에서는 첫 인수가 `--resume` 또는 `--continue`일 때도 탭을 확인한다. 해당 옵션의 지원 여부는 설치된 CLI에 따라 다르다.
+
+Codex에만 `--no-daemon`을 추가한다. 공유 서버가 계속 실행 중이면 탭별 메모리 사용량이 늘 수 있다. 기존 함수나 별칭이 있거나 실행 파일을 찾지 못하면 해당 이름을 건너뛴다. 파이프 입력, 그 밖의 하위 명령, 명시적인 `--no-daemon`은 그대로 전달한다. 실행 중인 세션에는 소급 적용되지 않는다. 알림 훅은 위젯 설정에서 별도로 연결해야 한다.
 
 ## 완료 알림이 탭에 돌아와도 남을 때
 

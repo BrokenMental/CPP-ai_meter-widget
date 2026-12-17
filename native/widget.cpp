@@ -26,8 +26,8 @@ constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3,
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
-enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover};
-enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8};
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover, TaskClock};
+enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView};
 struct Palette {
     COLORREF background,card,muted,text,strong,accent,warning,critical,rail,button,group,error;
 };
@@ -240,7 +240,7 @@ void loadConfig() {
         if(line==L"simple") view=Simple;
         if(line==L"passThrough") startPassThrough=true;
         if(line==L"used") used=true;
-        if(readPulseOption(line) || readMemoryOption(line)) continue;
+        if(readPulseOption(line) || readMemoryOption(line) || readMemoryLevels(line)) continue;
         if(line.find(L"codexAlerts=")==0) {
             auto value=line.substr(12);
             if(!value.empty() && value.size()<=2 && value.find_first_not_of(L"0123456789")==wstring::npos &&
@@ -307,6 +307,8 @@ bool writeConfig() {
     if(used) fputs("used\r\n",file);
     writeOption(memoryKeys[int(memoryScope)]);
     writeOption(memoryPercent?L"memoryUnit=percent":L"memoryUnit=size");
+    writeOption(L"memoryLevels="+formatLevels(memoryLevels));
+    writeOption(L"memoryDelay="+to_wstring(memoryDelay));
     fprintf(file,"codexAlerts=%d\r\n",codexOptions);
     fprintf(file,"widgetPulse=%d\r\ntrayPulse=%d\r\n",widgetPulse,trayPulse);
     bool ok=!ferror(file);
@@ -375,10 +377,10 @@ struct Buffer {
         if(dc) {SelectObject(dc,previous);DeleteObject(bitmap);DeleteDC(dc);}
         dc=nullptr;
     }
-    void init(HDC target) {
-        if(dc && w==px(width) && h==px(height)) return;
+    void init(HDC target,int logicalWidth=width,int logicalHeight=height) {
+        if(dc && w==px(logicalWidth) && h==px(logicalHeight)) return;
         reset();
-        w=px(width);h=px(height);
+        w=px(logicalWidth);h=px(logicalHeight);
         dc=CreateCompatibleDC(target);
         bitmap=CreateCompatibleBitmap(target,w,h);
         previous=SelectObject(dc,bitmap);
@@ -987,7 +989,7 @@ void paintHeader() {
 wstring taskHint(const CodexStatus* item=featuredTask()) {
     if(!item) return {};
     return item->displayName()+L" · "+item->project+L" · "+item->shortId()+L" · "+statusName(item->event)+
-        L" · "+item->clockText()+(taskList!=TaskList::Closed?
+        L" · "+item->clockText()+(item->started?L" · 경과 "+item->duration():L"")+(taskList!=TaskList::Closed?
         (item->tab.empty()?L"\n오른쪽 체크를 눌러 확인":L"\n클릭하여 세션으로 이동"):
         unreadCount()>1?L"\n클릭하여 미확인 알림 펼치기":L"\n클릭하여 전체 작업과 Windows 알림 설정 보기");
 }
@@ -1117,14 +1119,15 @@ void paintTaskRow() {
         return;
     }
     auto name=item->displayName()+L" · "+item->project;
-    auto state=statusName(item->event);
+    wstring state=statusName(item->event);
+    if(item->running() && item->started) state+=L"  "+item->duration();
     if(count) {
         label(item->clockText().c_str(),right-35,y,35,28,8,highlight?ink:colors().muted,DT_RIGHT);
         right-=39;
     }
-    int space=item->event==L"error"?84:58;
+    int space=item->running() && item->started?(state.size()>11?112:90):item->event==L"error"?84:58;
     label(name.c_str(),left,y,right-space-left-4,28,2,ink);
-    label(state,right-space,y,space,28,8,tone,DT_RIGHT);
+    label(state.c_str(),right-space,y,space,28,8,tone,DT_RIGHT);
     if(!compactMini) label(count>1?L"⌄":L"›",width-33,y,20,27,4,highlight?ink:colors().muted,DT_CENTER);
 }
 void paintControls(time_t now) {
@@ -1145,15 +1148,71 @@ void paintControls(time_t now) {
         label(L"›",width-gutter,center-18,gutter,36,7,colors().text,DT_CENTER);
     }
 }
+bool taskTicking=false;
+void syncTaskClock() {
+    auto task=featuredTask();
+    bool active=win && !schedule.paused() && task && task->running() && task->started;
+    if(active && !taskTicking) taskTicking=SetTimer(win,TaskClock,1000,nullptr)!=0;
+    if(!active && taskTicking) {KillTimer(win,TaskClock);taskTicking=false;}
+}
+COLORREF memoryTone(int level) {
+    constexpr COLORREF dark[]={RGB(74,210,146),RGB(251,216,82),RGB(255,151,63),RGB(255,91,98)};
+    constexpr COLORREF pale[]={RGB(9,125,79),RGB(177,138,0),RGB(205,85,0),RGB(193,32,51)};
+    return light?pale[level]:dark[level];
+}
+HWND memoryWindow=nullptr;
+MemorySample detail;
+MemoryReading sampleUsage(MemoryScope scope,MemorySample& point) {
+    if(testing) {
+        point.bytes={24*MiB,1560*MiB,12*GiB,800*MiB,400*MiB,336*MiB,0};
+        return {point.bytes[int(scope)-1],32*GiB};
+    }
+    auto reading=measureMemory(scope,&point);
+    if(!reading.total) {point=MemorySample{};return {};}
+    point.approximate=reading.approximate;
+    point.bytes[int(scope)-1]=reading.bytes;
+    return reading;
+}
+wstring detailText() {
+    auto now=GetTickCount64();
+    if(!detail.at || now-detail.at>=sampleMs) {
+        detail=MemorySample{};
+        sampleUsage(MemoryScope::AI,detail);
+        detail.at=now;
+    }
+    if(detail.bytes[AllAI]==missingBytes) return L"\nAI별 사용량을 확인할 수 없습니다.";
+    wstring result=detail.approximate?L"\n\n앱별 사용량 (근삿값)":L"\n\n앱별 사용량";
+    for(auto id:{WidgetRam,CodexRam,ClaudeRam,AgyRam,CopilotRam})
+        result+=wstring(L"\n")+seriesNames[id]+L"    "+(detail.bytes[id]?memorySize(detail.bytes[id]):L"—");
+    return result+L"\n일반 Node.js와 브라우저는 제외합니다.";
+}
 wstring memoryValue(bool tooltip) {
-    if(!memory.total) return tooltip?L"메모리 정보를 가져올 수 없습니다":L"—";
+    if(!memory.total || memoryScope==MemoryScope::Off) return tooltip?L"메모리 정보를 가져올 수 없습니다":L"—";
     wchar_t pct[24];
     percent(pct,memory.ratio());
     wstring prefix=memory.approximate?L"약 ":L"";
-    if(!tooltip) return prefix+(memoryPercent?wstring(pct):memorySize(memory.bytes));
+    auto axis=memoryAxis();
+    if(!tooltip) {
+        if(memoryPercent) return prefix+pct;
+        auto value=prefix+memorySize(memory.bytes);
+        if(axis==memory.total) return value;
+        auto scale=memorySize(axis);
+        auto decimal=scale.find(L".0 ");
+        if(decimal!=wstring::npos) scale.erase(decimal,2);
+        if((axis>=GiB)==(memory.bytes>=GiB)) value.resize(value.size()-3);
+        return value+L" / "+scale;
+    }
     wstring scope=memoryScope==MemoryScope::PC?L"PC 전체":memoryScope==MemoryScope::AI?
         L"AI 프로그램 전체 (위젯 포함)":L"AI Meter Widget";
-    return scope+L" 메모리 사용량\n"+prefix+memorySize(memory.bytes)+L" / "+memorySize(memory.total)+L"  ("+pct+L")";
+    auto text=scope+L" 메모리 사용량\n"+prefix+memorySize(memory.bytes)+L" / "+memorySize(memory.total)+L"  ("+pct+L")";
+    text+=axis==memory.total?L"\n막대 기준은 전체 RAM입니다.":L"\n막대 눈금은 "+memorySize(axis)+L"까지이며 사용 한도가 아닙니다.";
+    constexpr const wchar_t* names[]={L"초록",L"노랑",L"주황",L"빨강"};
+    auto& levels=memoryLevels[int(memoryScope)-1];
+    auto unit=memoryScope==MemoryScope::Widget?L" MB":memoryScope==MemoryScope::AI?L" GB":L"%";
+    text+=wstring(L"\n현재 ")+names[memoryLevel()]+L" · 노랑 "+to_wstring(levels[0])+unit+
+        L" · 주황 "+to_wstring(levels[1])+unit+L" · 빨강 "+to_wstring(levels[2])+unit+L" 이상";
+    if(memoryDelay) text+=L"\n색상 상승 기준 "+to_wstring(memoryDelay)+L"초 유지";
+    return text+detailText();
 }
 void paintMemoryChip(int x,int y,COLORREF face) {
     auto ink=colors().text;
@@ -1173,18 +1232,30 @@ void paintMemory() {
     auto face=light?RGB(226,231,238):RGB(22,22,22);
     box(0,y,width,memoryRowHeight,face);
     paintMemoryChip(memoryChipCenter()-6,y+5,face);
-    double ratio=memory.ratio();
-    auto tone=ratio>=90?colors().critical:ratio>=80?colors().warning:colors().accent;
+    int level=memoryLevel();
+    auto tone=memoryTone(level);
     box(start,y+8,end-start,4,light?RGB(188,197,210):colors().rail,2);
-    if(ratio>0) box(start,y+8,max(1,int(std::round((end-start)*min(100.0,ratio)/100))),4,tone,2);
-    label(value.c_str(),end+2,y,right-end-2,memoryRowHeight,8,ratio>=80?tone:colors().strong,DT_RIGHT);
+    if(memory.total && memory.bytes && end>start)
+        box(start,y+8,max(1,int(std::round((end-start)*min(1.0,double(memory.bytes)/memoryAxis())))),4,tone,2);
+    label(value.c_str(),end+2,y,right-end-2,memoryRowHeight,8,level>=2?tone:colors().strong,DT_RIGHT);
 }
 void refreshMemory() {
-    if(!memoryHeight() || schedule.paused()) return;
-    auto next=testing?MemoryReading{24*MiB,32*GiB}:measureMemory(memoryScope);
+    if(schedule.suspended || schedule.locked || (!memoryWindow && (!memoryHeight() || schedule.hidden))) return;
+    auto scope=memoryWindow?MemoryScope::AI:memoryScope;
+    MemorySample point;
+    auto next=sampleUsage(scope,point);
+    point.at=GetTickCount64();
+    if(scope==MemoryScope::AI) detail=point;
+    recordMemory(point);
+    if(memoryWindow) InvalidateRect(memoryWindow,nullptr,FALSE);
+    if(!memoryHeight() || schedule.hidden) return;
+    if(next.total) next.bytes=point.bytes[int(memoryScope)-1];
+    if(memoryScope==MemoryScope::PC) next.approximate=false;
     bool changed=next.bytes!=memory.bytes || next.total!=memory.total || next.approximate!=memory.approximate;
     memory=next;
-    if(changed) invalidate();
+    auto before=memoryHold.level;
+    memoryHold.update(rawMemoryLevel(),memoryDelay,point.at);
+    if(changed || before!=memoryHold.level) invalidate();
 }
 // A transparent window receives no mouse moves. Track only the chip, without
 // intercepting clicks or activating the window below the pointer.
@@ -1206,7 +1277,7 @@ void trackChipAt(int x,int y,ULONGLONG now) {
         return;
     }
     if(!chipEntered) chipEntered=now;
-    if(now-chipEntered<350) return;
+    if(now-chipEntered<300) return;
     auto text=memoryValue(true);
     if(chipTip && text==chipText && IsWindowVisible(chipTip)) return;
     chipText=text;
@@ -1224,21 +1295,29 @@ void trackChipAt(int x,int y,ULONGLONG now) {
     SendMessageW(chipTip,TTM_TRACKPOSITION,0,MAKELPARAM(anchor.x,anchor.y));
     SendMessageW(chipTip,TTM_TRACKACTIVATE,TRUE,LPARAM(&chipInfo));
 }
+constexpr UINT idleHoverMs=350;
+UINT hoverInterval() {return chipTip?200:chipEntered?100:idleHoverMs;}
 void trackChipTip() {
+    if(!compactMini || !tip || !memoryHeight() || schedule.paused()) return;
+    auto previous=hoverInterval();
     POINT p;
     if(GetCursorPos(&p) && ScreenToClient(win,&p)) trackChipAt(unit(p.x),unit(p.y),GetTickCount64());
     else hideChipTip();
+    if(previous!=hoverInterval()) SetTimer(win,MemoryHover,hoverInterval(),nullptr);
 }
 void syncMemory() {
+    if(memoryScope!=MemoryScope::Widget || schedule.paused()) helpers.reset();
     KillTimer(win,MemoryTimer);
     KillTimer(win,MemoryHover);
     hideChipTip();
-    if(memoryHeight() && !schedule.paused()) {
+    if(!memoryHeight() || schedule.paused()) memoryHold={};
+    if(!schedule.locked && !schedule.suspended && (memoryWindow || (memoryHeight() && !schedule.hidden))) {
         refreshMemory();
-        if(!testing) SetTimer(win,MemoryTimer,5000,nullptr);
-        if(compactMini && tip) SetTimer(win,MemoryHover,200,nullptr);
+        if(!testing || memoryWindow) SetTimer(win,MemoryTimer,sampleMs,nullptr);
+        if(memoryHeight() && !schedule.hidden && compactMini && tip) SetTimer(win,MemoryHover,idleHoverMs,nullptr);
     }
 }
+#include "memory_window.h"
 void paintContents() {
     lines.clear();hits.clear();
     box(0,0,width,height,compactMini?colors().card:colors().background);
@@ -1667,6 +1746,7 @@ void beginPoll(bool force) {
     if(pending) nextSource();else armPoll();
 }
 void pauseOrResume() {
+    syncTaskClock();
     syncMemory();
     refreshPulse();
     updateWatches();
@@ -1682,7 +1762,13 @@ void pauseOrResume() {
 }
 void setPassThrough(bool enabled);
 void settingsChanged(const wstring& command) {
-    if(readMemoryOption(command)) {syncMemory();layout();deferSave();return;}
+    if(readMemoryLevels(command)) {memoryHold={};syncMemory();invalidate();deferSave();return;}
+    auto previousScope=memoryScope;
+    auto previousDelay=memoryDelay;
+    if(readMemoryOption(command)) {
+        if(previousScope!=memoryScope || previousDelay!=memoryDelay) memoryHold={};
+        syncMemory();layout();deferSave();return;
+    }
     if(readPulseOption(command)) {refreshPulse();deferSave();return;}
     if(command==L"alerts=connected") {reportRegistration(true,true);return;}
     if(command==L"sound=on" || command==L"sound=off") {
@@ -1829,6 +1915,8 @@ void openSettings(bool connect=false) {
     if(connect) args+=L" --connect-ai";
     args+=L" transparency="+to_wstring(transparency);
     args+=L" ";args+=memoryKeys[int(memoryScope)];
+    args+=L" memoryLevels="+formatLevels(memoryLevels)+L" memoryDefaults="+formatLevels(defaultLevels);
+    args+=L" memoryDelay="+to_wstring(memoryDelay);
     if(memoryPercent) args+=L" memoryUnit=percent";
     args+=L" widgetPulse="+to_wstring(widgetPulse)+L" trayPulse="+to_wstring(trayPulse);
     if(theme==Theme::Light) args+=L" --light";
@@ -1878,6 +1966,7 @@ HMENU widgetMenu() {
     AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
     AppendMenuW(menu,MF_STRING,ConnectAi,L"AI 작업 알림 연결");
     appendCodexStatuses(menu);
+    AppendMenuW(menu,MF_STRING,MemoryView,L"메모리");
     if(schedule.hidden) AppendMenuW(menu,MF_STRING,ShowWidget,L"위젯 표시");
     else AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
@@ -2059,7 +2148,7 @@ void click(int x,int y,bool twice) {
     if(y>=height-footer && now<navUntil && abs(x-navX)<=GetSystemMetrics(SM_CXDOUBLECLK)
        && abs(y-navY)<=GetSystemMetrics(SM_CYDOUBLECLK)) return;
     navUntil=0;
-    if(onMemoryRow(y)) return;
+    if(onMemoryRow(y)) {openMemoryWindow();return;}
     if(onTaskRow(y)) {if(!twice) clickTasks(x,y);return;}
     if(y<header) {
         if(x>=width-menuOffset) popup();
@@ -2189,6 +2278,7 @@ bool directPending() {
         [](const CodexStatus& item){return item.unread && item.direct();});
 }
 void updateCodexAlerts(const CodexStatus* alert) {
+    syncTaskClock();
     if(!win || !tray.hWnd) return;
     int before=unreadCount();
     checkFocusedSession();
@@ -2291,6 +2381,14 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
+        if(wp==TaskClock) {
+            syncTaskClock();
+            if(taskTicking) {
+                RECT row{0,px(height-footer),px(width),px(height-footer+taskHeight)};
+                InvalidateRect(win,&row,FALSE);
+            }
+            return 0;
+        }
         if(wp==MemoryHover) {trackChipTip();return 0;}
         if(wp==MemoryTimer) {refreshMemory();return 0;}
         if(wp==RestorePosition) {
@@ -2376,6 +2474,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         switch(LOWORD(wp)) {
         case Settings:openSettings();break;
+        case MemoryView:openMemoryWindow();break;
         case ConnectAi:openSettings(true);break;
         case Refresh:beginPoll();break;
         case Hide:hide();break;
@@ -2447,6 +2546,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         if(wp) flushSave();
         return 0;
     case WM_DESTROY:
+        if(memoryWindow) DestroyWindow(memoryWindow);
         watchTerminalFocus(false);
         flushSave();
         WTSUnRegisterSessionNotification(hwnd);
@@ -2460,6 +2560,20 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     return DefWindowProcW(hwnd,message,wp,lp);
 }
 void sample() {
+    // Synthetic history is limited to --preview. Never seed real measurements.
+    auto tick=GetTickCount64();
+    for(int i=180;i>0;--i) {
+        if(tick<sampleMs*i) continue;
+        MemorySample point;
+        point.at=tick-sampleMs*i;
+        point.bytes={24*MiB,1560*MiB,12*GiB,800*MiB,400*MiB,336*MiB,0};
+        auto extra=ULONGLONG(25*(1+std::sin(i/13.0))+i%7)*MiB;
+        point.bytes[CodexRam]+=extra;
+        point.bytes[WidgetRam]+=i>52 && i<75?34*MiB:0;
+        point.bytes[AllAI]+=extra+point.bytes[WidgetRam]-24*MiB;
+        point.bytes[Physical]+=point.bytes[AllAI]-1560*MiB;
+        recordMemory(point);
+    }
     applyTheme(Theme::Dark);
     for(auto& s:sources) s.selected=false;
     for(auto& s:sources) {s.collapsed.clear();s.periods.clear();}

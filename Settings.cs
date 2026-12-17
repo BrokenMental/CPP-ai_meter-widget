@@ -121,6 +121,67 @@ static class Settings {
             Emit(TransparencyKey+percent);
         };
     }
+    static void ConfigureMemoryColors(Window dialog,string[] args) {
+        var panel=(Expander)dialog.FindName("MemoryColors");
+        const string key="memoryLevels=",defaultsKey="memoryDefaults=";
+        var current=args.FirstOrDefault(a=>a.StartsWith(key,StringComparison.Ordinal));
+        var defaults=args.FirstOrDefault(a=>a.StartsWith(defaultsKey,StringComparison.Ordinal));
+        if(current==null || defaults==null) {panel.Visibility=Visibility.Collapsed;return;}
+        var fields=((Panel)dialog.FindName("LevelGrid")).Children.OfType<TextBox>().ToArray();
+        var hint=(TextBlock)dialog.FindName("LevelHint");
+        var apply=(Button)dialog.FindName("LevelApply");
+        var reset=(Button)dialog.FindName("LevelReset");
+        string[] rows={"위젯 MB","AI 전체 GB","PC 전체 %"};
+        string[] colors={"노랑","주황","빨강"};
+        var saved=current.Substring(key.Length);
+        var choices=((Panel)dialog.FindName("MemoryDelay")).Children.OfType<RadioButton>().ToArray();
+        string delay=args.FirstOrDefault(a=>a.StartsWith("memoryDelay=",StringComparison.Ordinal))??"memoryDelay=0";
+        string savedDelay=delay;
+        foreach(var choice in choices) choice.IsChecked=delay=="memoryDelay="+choice.Tag;
+        var original=defaults.Substring(defaultsKey.Length).Split(',');
+        var values=saved.Split(',');
+        if(values.Length!=9 || original.Length!=9) {panel.Visibility=Visibility.Collapsed;return;}
+        for(int i=0;i<fields.Length;i++) {
+            fields[i].Text=values[i];
+            System.Windows.Automation.AutomationProperties.SetName(fields[i],rows[i/3]+" "+colors[i%3]);
+        }
+        string pending=null;
+        Action validate=delegate {
+            apply.IsEnabled=false;
+            var levels=new int[9];
+            for(int i=0;i<fields.Length;i++) {
+                int limit=i<6?99999:100;
+                if(!int.TryParse(fields[i].Text,System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out levels[i]) ||
+                    levels[i]<1 || levels[i]>limit) {
+                    hint.Text=rows[i/3]+" 값은 1부터 "+limit+" 사이의 정수로 입력하세요.";
+                    return;
+                }
+                if(i%3!=0 && levels[i]<=levels[i-1]) {
+                    hint.Text=rows[i/3]+" 값을 노랑, 주황, 빨강 순으로 높여 주세요.";
+                    return;
+                }
+            }
+            pending=String.Join(",",levels);
+            apply.IsEnabled=pending!=saved || delay!=savedDelay;
+            hint.Text=apply.IsEnabled?"적용을 눌러 변경 사항을 저장하세요.":"표시 단위를 바꿔도 색상 기준은 유지됩니다.";
+        };
+        foreach(var field in fields) field.TextChanged+=delegate {validate();};
+        foreach(var choice in choices) choice.Checked+=delegate {delay="memoryDelay="+choice.Tag;validate();};
+        reset.Click+=delegate {
+            choices[0].IsChecked=true;
+            for(int i=0;i<fields.Length;i++) fields[i].Text=original[i];
+        };
+        apply.Click+=delegate {
+            if(saved!=pending) Emit(key+pending);
+            if(savedDelay!=delay) Emit(delay);
+            savedDelay=delay;
+            saved=pending;
+            validate();
+            hint.Text="색상 기준을 적용했습니다.";
+        };
+        validate();
+    }
     static void Emit(string change) {
         Console.WriteLine(change);
         Console.Out.Flush();
@@ -399,6 +460,7 @@ static class Settings {
                 </ControlTemplate>");
             ((Grid)dialog.FindName("Header")).MouseLeftButtonDown+=delegate {dialog.DragMove();};
             ConfigureTransparency(dialog,args);
+            ConfigureMemoryColors(dialog,args);
             var units=(FrameworkElement)dialog.FindName("MemoryUnits");
             var scopes=new[]{"off","widget","ai","pc"};
             var buttons=new[]{"MemoryOff","MemoryWidget","MemoryAI","MemoryPC"};

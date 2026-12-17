@@ -7,6 +7,17 @@ struct CodexStatus {
     bool unread=false;
     std::wstring tab;
     ULONGLONG received=0;
+    ULONGLONG started=0;
+    bool running() const {return event==L"submit" || event==L"work";}
+    std::wstring duration(ULONGLONG now=GetTickCount64()) const {
+        if(!started) return {};
+        auto end=running()?now:received;
+        auto seconds=end>started?(end-started)/1000:0;
+        wchar_t value[40];
+        if(seconds>=3600) swprintf(value,40,L"%llu:%02llu:%02llu",seconds/3600,seconds/60%60,seconds%60);
+        else swprintf(value,40,L"%02llu:%02llu",seconds/60,seconds%60);
+        return value;
+    }
     std::wstring clockText() const {
         // Worker.cs sends UTC FILETIME ticks, not Unix seconds.
         constexpr auto epoch=116444736000000000ULL;
@@ -115,6 +126,7 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
     auto prior=std::find_if(codexStatuses.begin(),codexStatuses.end(),
         [&](const CodexStatus& status){return status.session==fields[1];});
     auto received=GetTickCount64();
+    auto started=(event==L"submit" || event==L"work")?received:0;
     bool repeated=false,unread=alertKind(event)!=0;
     if(tab.size()==33 && tab[0]==L'f') {tab[0]=L'u';unread=false;}
     if(prior!=codexStatuses.end()) {
@@ -128,13 +140,14 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
         if(tab.empty() && event!=L"submit" && event!=L"end") tab=prior->tab;
         if(turn.empty()) turn=prior->turn;
         repeated=prior->turn==turn && prior->event==event;
+        if(prior->started && (event!=L"submit" || repeated)) started=prior->started;
         if(repeated) {unread=prior->unread;received=prior->received;}
         codexStatuses.erase(prior);
     }
     auto place=std::find_if(codexStatuses.begin(),codexStatuses.end(),
         [stamp](const CodexStatus& status){return stamp>status.stamp;});
     if(place==codexStatuses.end() && codexStatuses.size()>=64) return false;
-    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),std::move(event),stamp,unread,std::move(tab),received});
+    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),std::move(event),stamp,unread,std::move(tab),received,started});
     if(codexStatuses.size()>64) codexStatuses.pop_back();
     if(!repeated && (codexOptions&alertKind(inserted->event))) alert=&*inserted;
     return true;
@@ -159,6 +172,7 @@ HMENU taskMenu() {
         std::wstring row=status.unread?L"● ":L"";
         for(auto c:status.project) {row+=c;if(c==L'&') row+=c;}
         row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+statusName(status.event)+L" · "+status.clockText();
+        if(status.started) row+=L" · "+status.duration();
         AppendMenuW(sessions,MF_STRING|(status.tab.empty()?MF_GRAYED:0),sessionBase+menuSessions.size(),row.c_str());
         menuSessions.push_back(status.session);
     }
