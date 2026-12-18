@@ -61,7 +61,6 @@ public static class MeterWindow {
  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr w,int msg,IntPtr a,IntPtr b);
  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr w,out System.Drawing.Rectangle rect);
- [DllImport("user32.dll")] public static extern bool GetLayeredWindowAttributes(IntPtr w,out uint key,out byte alpha,out uint flags);
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr w);
  [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr w);
  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w,IntPtr dc,uint flags);
@@ -622,11 +621,9 @@ try {
     if($range.Current.Value -ne 1 -or $percent.Current.Name -ne '1%'){throw 'Initial transparency'}
     $range.SetValue(40)
     Start-Sleep -Milliseconds 450
-    [uint32]$color=0
-    [byte]$alpha=0
-    [uint32]$flags=0
-    if(![MeterWindow]::GetLayeredWindowAttributes($handle,[ref]$color,[ref]$alpha,[ref]$flags) -or
-        $alpha -ne 153 -or $percent.Current.Name -ne '40%'){throw "Transparency update $alpha"}
+    # Preview reports the opacity of the last successful per-pixel composition.
+    $alpha=[MeterWindow]::SendMessage($handle,0x8007,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+    if($alpha -ne 153 -or $percent.Current.Name -ne '40%'){throw "Transparency update $alpha"}
     $range.SetValue(0)
     $list=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'SourceList'))
     $count=$window.FindFirst($scope,[System.Windows.Automation.PropertyCondition]::new($byId,'Count'))

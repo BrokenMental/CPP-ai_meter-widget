@@ -527,6 +527,41 @@ static void testMonitorRestore() {
     preferredPosition.reset();
 }
 
+static void testRoundedWindow() {
+    auto screen=GetDC(nullptr);
+    Buffer source;
+    RoundedWindow surface;
+    int original=dpi;
+    for(int scale:{96,120,144,192}) for(int span:{240,260,316}) {
+        dpi=scale;
+        source.init(screen,span,95);
+        int w=source.w,h=source.h,r=px(16);
+        RECT full{0,0,w,h};
+        assert(surface.prepare(source.dc,w,h,r));
+        PatBlt(source.dc,0,0,w,h,WHITENESS);
+        assert(surface.copy(source.dc,full));
+        auto at=[&](int x,int y){return surface.pixels[y*w+x];};
+        assert(!at(0,0) && at(r,0)==0xffffffff && at(0,h-px(19))==0xffffffff);
+        int partial=0;
+        for(int y=0;y<r;++y) for(int x=0;x<r;++x) {
+            DWORD p=at(x,y);
+            assert(p==at(w-1-x,y) && p==at(x,h-1-y) && p==at(w-1-x,h-1-y));
+            assert(p==at(y,x) && (!x || p>=at(x-1,y)));
+            assert(p==(p>>24)*0x01010101u);
+            if(p && p!=0xffffffff) ++partial;
+        }
+        assert(partial>=r);
+        assert(surface.copy(source.dc,{0,0,r,r}));
+        for(int y=0;y<r;++y) for(int x=0;x<r;++x) assert(at(x,y)==at(w-1-x,y));
+        PatBlt(source.dc,0,0,w,h,BLACKNESS);
+        assert(surface.copy(source.dc,{r,r,w-r,h-r}));
+        assert(at(r,r)==0xff000000 && at(r-1,r)==0xffffffff);
+        printf("Rounded frame %dx%d at %d DPI: %d partial pixels per corner\n",w,h,scale,partial);
+    }
+    assert(RoundedWindow::premultiply(0x00fe8000,128)==0x807f4000);
+    source.reset();surface.reset();ReleaseDC(nullptr,screen);
+    dpi=original;
+}
 static void testMemoryCache() {
     HelperCache cache;
     cache.started=CreateEventW(nullptr,FALSE,FALSE,nullptr);
@@ -725,6 +760,7 @@ int main(int argc,char** argv) {
     printf("Windows connectivity read available=%d subscribed=%d\n",int(connected.has_value()),int(network.subscribed()));
     network.stop();
     testNodeEntries();
+    testRoundedWindow();
     testResetAlerts();
     testMemoryLevels();
     testMemoryCache();
@@ -938,6 +974,7 @@ int main(int argc,char** argv) {
     assert(hint(width/2,memoryTop()+10).empty());
     assert(hint(memoryChipCenter(),memoryTop()+10).find(L"AI 프로그램 전체")!=wstring::npos);
     assert(onSlider(21,bodyHeight()-21) && !onSlider(21,height-10));
+    applyRegion(); // Legacy fallback for systems where per-pixel composition fails.
     auto shape=CreateRectRgn(0,0,0,0);
     assert(GetWindowRgn(win,shape)!=ERROR);
     assert(PtInRegion(shape,px(width/2),px(height-2)));

@@ -22,6 +22,7 @@
 #include "codex_status.h"
 #include "memory.h"
 #include "connectivity.h"
+#include "rounded_window.h"
 
 namespace {
 constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3,ConnectRequested=WM_APP+4,SoundChanged=WM_APP+5;
@@ -480,6 +481,27 @@ bool onMemoryIcon(int x,int y) {
 HRGN widgetRegion() {
     return CreateRoundRectRgn(0,0,px(width)+1,px(height)+1,px(32),px(32));
 }
+RoundedWindow frame;
+bool useRegion=false;
+void applyRegion() {
+    auto region=widgetRegion();
+    if(!SetWindowRgn(win,region,TRUE)) DeleteObject(region);
+}
+BYTE widgetOpacity() {return BYTE((100-transparency)*255/100);}
+void present(RECT area) {
+    if(!useRegion) {
+        if(frame.show(win,buffer.dc,buffer.w,buffer.h,px(16),widgetOpacity(),area)) return;
+        // Fall back to the original clipped GDI window if compositing fails.
+        useRegion=true;
+        frame.reset();
+        SetLayeredWindowAttributes(win,0,widgetOpacity(),LWA_ALPHA);
+        applyRegion();
+        invalidate();
+    }
+    auto dc=GetDC(win);
+    BitBlt(dc,area.left,area.top,area.right-area.left,area.bottom-area.top,buffer.dc,area.left,area.top,SRCCOPY);
+    ReleaseDC(win,dc);
+}
 int footerHeight() {
     return (compactMini?7:controlHeight)+memoryHeight()+(featuredTask()?taskHeight+taskExtraHeight():0);
 }
@@ -515,8 +537,7 @@ void layout(bool restorePosition=false) {
         SetWindowPos(win,nullptr,x,y,px(width),px(height),SWP_NOACTIVATE|SWP_NOZORDER);
     } else if(restorePosition || old.left!=x || old.top!=y)
         SetWindowPos(win,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
-    auto region=widgetRegion();
-    if(!SetWindowRgn(win,region,TRUE)) DeleteObject(region);
+    if(useRegion) applyRegion();
     invalidate();
 }
 
@@ -823,9 +844,7 @@ void spinRefresh() {
     int left=width-38,top=bodyHeight()-32;
     box(left,top,22,22,colors().background);
     paintRefresh();
-    HDC dc=GetDC(win);
-    BitBlt(dc,px(left),px(top),px(22),px(22),buffer.dc,px(left),px(top),SRCCOPY);
-    ReleaseDC(win,dc);
+    present({px(left),px(top),px(left+22),px(top+22)});
 }
 constexpr int scopeOffset=78,viewOffset=54,menuOffset=30;
 constexpr int metricStart=106;
@@ -1551,7 +1570,7 @@ void paintAll() {
 
 void setOpacity(int n) {
     transparency=std::clamp(n,0,80);
-    SetLayeredWindowAttributes(win,0,BYTE((100-transparency)*255/100),LWA_ALPHA);
+    if(useRegion) SetLayeredWindowAttributes(win,0,widgetOpacity(),LWA_ALPHA);
     invalidate();
 }
 void setUsed(bool next) {
@@ -1573,15 +1592,9 @@ void animate() {
     if(!buffer.dc || lines.empty() || GetUpdateRect(win,nullptr,FALSE)) {invalidate();return;}
     int saved=SaveDC(buffer.dc);
     IntersectClipRect(buffer.dc,0,px(header),px(width),px(header+viewHeight));
-    HDC dc=GetDC(win);
-    for(auto& l:lines) {
-        paintValue(l);
-        int y=px(max(header,l.y)),end=px(min(header+viewHeight,l.y+rowHeight(*l.row)));
-        int x=px(view==Mini?25:73);
-        BitBlt(dc,x,y,px(width-24)-x,end-y,buffer.dc,x,y,SRCCOPY);
-    }
-    ReleaseDC(win,dc);
+    for(auto& l:lines) paintValue(l);
     RestoreDC(buffer.dc,saved);
+    present({px(25),px(header),px(width-24),px(header+viewHeight)});
 }
 void armClock() {
     KillTimer(win,Clock);
@@ -2070,7 +2083,7 @@ void openSettings(bool connect=false) {
 }
 void hide() {
     schedule.hidden=true;pauseOrResume();ShowWindow(win,SW_HIDE);
-    lines.clear();hits.clear();buffer.reset();
+    lines.clear();hits.clear();buffer.reset();frame.reset();
 }
 void restore() {
     schedule.hidden=false;ShowWindow(win,SW_SHOWNOACTIVATE);pauseOrResume();
@@ -2499,6 +2512,7 @@ void updateCodexAlerts(const CodexStatus* alert) {
 LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     if(message==taskbarCreated && taskbarCreated) {Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
     switch(message) {
+    case WM_APP+7:return testing?frame.lastAlpha:-1;
     case connectivityChanged:
         // Preview can exercise the rendering without touching the PC network.
         if(testing) {online=wp!=0;invalidate();}
@@ -2545,11 +2559,11 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
                featuredTask() && paintedLongCount==TaskSummary().longCount &&
                ps.rcPaint.top>=top && ps.rcPaint.bottom<=bottom) {
                 paintTaskRow();
-                BitBlt(dc,0,top,buffer.w,bottom-top,buffer.dc,0,top,SRCCOPY);
+                present({0,top,buffer.w,bottom});
             } else {
                 buffer.init(dc);
                 paintAll();
-                BitBlt(dc,0,0,buffer.w,buffer.h,buffer.dc,0,0,SRCCOPY);
+                present({0,0,buffer.w,buffer.h});
                 armClock();
             }
         }
@@ -2559,7 +2573,9 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case WM_PRINTCLIENT:
         if(width && height) {
             buffer.init((HDC)wp);paintAll();
-            BitBlt((HDC)wp,0,0,buffer.w,buffer.h,buffer.dc,0,0,SRCCOPY);
+            RECT full{0,0,buffer.w,buffer.h};
+            bool rounded=frame.dc && frame.w==buffer.w && frame.h==buffer.h && frame.copy(buffer.dc,full);
+            BitBlt((HDC)wp,0,0,buffer.w,buffer.h,rounded?frame.dc:buffer.dc,0,0,SRCCOPY);
         }
         return 0;
     case SettingsReady:
@@ -2629,10 +2645,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
                 if(!l.idle && l.countdown!=until(l.row->reset,now)) {invalidate();return 0;}
             }
             paintTrack(now);
-            HDC dc=GetDC(win);
-            int x=px(trackLeft()),y=px(bodyHeight()-15);
-            BitBlt(dc,x,y,px(trackLeft()+track)-x,px(bodyHeight()-12)-y,buffer.dc,x,y,SRCCOPY);
-            ReleaseDC(win,dc);
+            present({px(trackLeft()),px(bodyHeight()-15),px(trackLeft()+track),px(bodyHeight()-12)});
             armClock();
         }
         return 0;
@@ -2892,6 +2905,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
         }
     }
     network.stop();
+    frame.reset();
     buffer.reset();
     for(auto f:fonts) DeleteObject(f);
     CloseHandle(mutex);
