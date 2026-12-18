@@ -1322,6 +1322,7 @@ void paintControls(time_t now) {
     }
 }
 bool taskTicking=false;
+UINT taskDelay=0;
 bool taskTimeVisible(const TaskSummary& summary) {
     auto task=featuredTask();
     if(!task) return false;
@@ -1329,12 +1330,23 @@ bool taskTimeVisible(const TaskSummary& summary) {
     return summary.regular && summary.regular->started;
 }
 void syncTaskClock() {
-    TaskSummary summary;
-    // A running task can cross the threshold behind an unread notification.
-    // Once only counts are visible, there is no elapsed text left to update.
-    bool active=win && !schedule.paused() && (summary.regular || taskTimeVisible(summary));
-    if(active && !taskTicking) taskTicking=SetTimer(win,TaskClock,1000,nullptr)!=0;
-    if(!active && taskTicking) {KillTimer(win,TaskClock);taskTicking=false;}
+    UINT delay=0;
+    if(win && !schedule.paused()) {
+        auto now=GetTickCount64();
+        TaskSummary summary(now);
+        if(taskTimeVisible(summary)) delay=1000;
+        // When only badges are visible, wake at the first threshold crossing.
+        for(auto& item:codexStatuses) {
+            if(!item.running() || !item.started || item.longRunning(now)) continue;
+            UINT remaining=UINT(longTaskMinutes*60000ULL-item.runTime(now));
+            if(!delay || remaining<delay) delay=remaining;
+        }
+    }
+    if(delay && (!taskTicking || delay!=taskDelay)) {
+        taskTicking=SetTimer(win,TaskClock,delay,nullptr)!=0;
+        taskDelay=delay;
+    }
+    if(!delay && taskTicking) {KillTimer(win,TaskClock);taskTicking=false;taskDelay=0;}
 }
 COLORREF memoryTone(int level) {
     constexpr COLORREF dark[]={RGB(74,210,146),RGB(251,216,82),RGB(255,151,63),RGB(255,91,98)};

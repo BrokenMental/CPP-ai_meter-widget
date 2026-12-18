@@ -1526,7 +1526,12 @@ int main(int argc,char** argv) {
     assert(hint(24,height-footer+12).find(L"soak")!=wstring::npos);
     for(int i=0;i<5;i++) codexStatuses.push_back({to_wstring(i),L"",L"Demo",L"done",4,true,L"",tick});
     syncTaskClock();
-    assert(taskTicking && !taskTimeVisible(TaskSummary()));
+    assert(taskTicking && !taskTimeVisible(TaskSummary()) && taskDelay>1000);
+    codexStatuses.push_back({L"next",L"",L"B",L"work",5,false,L"",tick,tick,590000});
+    syncTaskClock();
+    assert(taskDelay>0 && taskDelay<=10000);
+    codexStatuses.pop_back();
+    syncTaskClock();
     auto filtered=taskMenu(true);
     assert(GetMenuItemCount(filtered)==2 && menuSessions[0]==L"long1" && menuSessions[1]==L"long2");
     DestroyMenu(filtered);
