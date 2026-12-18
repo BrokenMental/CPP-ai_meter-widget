@@ -3,6 +3,7 @@
 namespace UsagePanel {
 HWND window=nullptr;
 Buffer surface;
+PanelScale scaling;
 constexpr int w=640,h=474,pageSize=5;
 int mode=0,page=0,hover=-1;
 wstring selectedUnit=L"%",path;
@@ -244,13 +245,15 @@ void draw(MemoryPanel::Canvas c) {
     }
 }
 void paint(HDC dc) {
+    PanelScale::Paint context(scaling,surface);
     surface.init(dc,w,h);
     draw({surface.dc});
     BitBlt(dc,0,0,px(w),px(h),surface.dc,0,0,SRCCOPY);
 }
 LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
-    int x=unit(GET_X_LPARAM(lp)),y=unit(GET_Y_LPARAM(lp));
+    int x=scaling.logical(GET_X_LPARAM(lp)),y=scaling.logical(GET_Y_LPARAM(lp));
     switch(msg) {
+    case WM_DPICHANGED:scaling.resize(hwnd,wp,lp);return 0;
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{
         PAINTSTRUCT ps;
@@ -284,7 +287,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         else if(wp==VK_UP || wp==VK_DOWN) page=(page+pages()+(wp==VK_UP?-1:1))%pages();
         else break;
         InvalidateRect(hwnd,nullptr,FALSE);return 0;
-    case WM_DESTROY:surface.reset();window=nullptr;hover=-1;return 0;
+    case WM_DESTROY:surface.reset();scaling.reset();window=nullptr;hover=-1;return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
@@ -297,9 +300,14 @@ void open() {
     if(!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
     RECT rect{0,0,px(w),px(h)};
     DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
-    AdjustWindowRect(&rect,style,FALSE);
+    scaling.adjust(rect,style);
+    MONITORINFO monitor{sizeof(MONITORINFO),{},{},0};
+    GetMonitorInfoW(MonitorFromWindow(win,MONITOR_DEFAULTTONEAREST),&monitor);
+    auto area=monitor.rcWork;
+    int width=rect.right-rect.left,height=rect.bottom-rect.top;
     window=CreateWindowExW(0,cls.lpszClassName,L"AI Meter Widget · 사용량 통계",style,
-        CW_USEDEFAULT,CW_USEDEFAULT,rect.right-rect.left,rect.bottom-rect.top,nullptr,nullptr,cls.hInstance,nullptr);
+        max<LONG>(area.left,(area.left+area.right-width)/2),max<LONG>(area.top,(area.top+area.bottom-height)/2),
+        width,height,nullptr,nullptr,cls.hInstance,nullptr);
     if(!window) return;
     SetTimer(window,1,60000,nullptr);
     ShowWindow(window,SW_SHOW);

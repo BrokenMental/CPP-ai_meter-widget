@@ -515,6 +515,19 @@ static void testMonitorRestore() {
     proc(win,WM_EXITSIZEMOVE,0,0);
     loadConfig();
     assert(preferredPosition && preferredPosition->x==x && preferredPosition->y==y);
+    assert(!preferredDisplay.empty() && displayOffset.x==48 && displayOffset.y==32);
+    auto savedDisplay=preferredDisplay;
+    preferredDisplay=L"missing";
+    layout(true);
+    assert(GetWindowRect(win,&r) && r.left==x && r.top==y && preferredDisplay==L"missing");
+    preferredDisplay=savedDisplay;
+    auto restored=restoreOffset({-1920,40,0,1080},displayOffset,144);
+    assert(restored.x==-1848 && restored.y==88);
+    for(int scale:{144,192,120,96}) {
+        proc(win,WM_DPICHANGED,MAKELONG(scale,scale),LPARAM(&r));
+        assert(dpi==scale && GetWindowRect(win,&r) && r.right-r.left==px(width));
+    }
+    proc(win,WM_SETTINGCHANGE,SPI_SETWORKAREA,0);
     moveTo(x+50,y);
     proc(win,WM_DISPLAYCHANGE,0,0);
     assert(GetWindowRect(win,&r) && r.left==x && r.top==y);
@@ -525,6 +538,7 @@ static void testMonitorRestore() {
     config.clear();
     savedConfig.reset();
     preferredPosition.reset();
+    preferredDisplay.clear();
 }
 
 static void testRoundedWindow() {

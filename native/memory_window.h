@@ -108,13 +108,16 @@ void draw(Canvas c) {
            L"5초마다 갱신  ·  일반 Node.js와 브라우저 제외  ·  미측정 구간은 공백",20,480,w-40,25,p.muted,6);
 }
 Buffer surface;
+PanelScale scaling;
 void paint(HDC target) {
+    PanelScale::Paint context(scaling,surface);
     surface.init(target,w,h);
     draw({surface.dc});
     BitBlt(target,0,0,px(w),px(h),surface.dc,0,0,SRCCOPY);
 }
 LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     switch(msg) {
+    case WM_DPICHANGED:scaling.resize(hwnd,wp,lp);return 0;
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:{
         PAINTSTRUCT ps;
@@ -128,14 +131,14 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         [[fallthrough]];
     case WM_PRINTCLIENT:paint((HDC)wp);return 0;
     case WM_LBUTTONDOWN:{
-        int x=unit(GET_X_LPARAM(lp)),y=unit(GET_Y_LPARAM(lp));
+        int x=scaling.logical(GET_X_LPARAM(lp)),y=scaling.logical(GET_Y_LPARAM(lp));
         if(y>=16 && y<78 && x>=18 && x<462) series=(x-18)/150;
         if(y>=101 && y<126 && x>=294 && x<447) span=(x-294)/51;
         if(y>=325 && y<475 && x>=18 && x<462) series=rows[(y-325)/30];
         InvalidateRect(hwnd,nullptr,FALSE);return 0;
     }
     case WM_MOUSEMOVE:case WM_MOUSELEAVE:{
-        int x=unit(GET_X_LPARAM(lp)),y=unit(GET_Y_LPARAM(lp));
+        int x=scaling.logical(GET_X_LPARAM(lp)),y=scaling.logical(GET_Y_LPARAM(lp));
         int next=(msg==WM_MOUSEMOVE && x>=plotX && x<=plotX+plotW && y>=plotY && y<=plotY+plotH)?x:-1;
         if(next!=hoverX) {
             if(hoverX<0) {
@@ -154,6 +157,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
         InvalidateRect(hwnd,nullptr,FALSE);return 0;
     case WM_DESTROY:
         surface.reset();
+        scaling.reset();
         memoryWindow=nullptr;hoverX=-1;
         if(!IsWindowVisible(win) || !memoryHeight()) KillTimer(win,MemoryTimer);
         return 0;
@@ -174,7 +178,7 @@ void openMemoryWindow() {
     if(!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
     RECT rect{0,0,px(MemoryPanel::w),px(MemoryPanel::h)};
     DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;
-    AdjustWindowRect(&rect,style,FALSE);
+    MemoryPanel::scaling.adjust(rect,style);
     MONITORINFO monitor{sizeof(MONITORINFO),{},{},0};
     GetMonitorInfoW(MonitorFromWindow(win,MONITOR_DEFAULTTONEAREST),&monitor);
     auto& area=monitor.rcWork;

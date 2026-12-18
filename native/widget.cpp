@@ -90,6 +90,37 @@ bool readPulseOption(const wstring& line) {
 }
 // Logical coordinates chosen by the user survive temporary monitor loss at sign-in.
 std::optional<POINT> preferredPosition;
+wstring preferredDisplay;
+POINT displayOffset{};
+int systemDpi=96;
+bool perMonitor=false,placing=false;
+using MonitorDpi=HRESULT(WINAPI*)(HMONITOR,int,UINT*,UINT*);
+MonitorDpi monitorDpi=nullptr;
+void initScaling() {
+    auto enable=reinterpret_cast<BOOL(WINAPI*)(HANDLE)>(
+        GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetProcessDpiAwarenessContext"));
+    if(enable) {
+        auto shcore=LoadLibraryExW(L"shcore.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(shcore) monitorDpi=reinterpret_cast<MonitorDpi>(GetProcAddress(shcore,"GetDpiForMonitor"));
+        perMonitor=monitorDpi && enable(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    if(!perMonitor) SetProcessDPIAware();
+    auto dc=GetDC(nullptr);
+    systemDpi=dpi=GetDeviceCaps(dc,LOGPIXELSX);
+    ReleaseDC(nullptr,dc);
+}
+BOOL CALLBACK findDisplay(HMONITOR monitor,HDC,LPRECT,LPARAM data) {
+    MONITORINFOEXW info{};
+    info.cbSize=sizeof(info);
+    if(GetMonitorInfoW(monitor,&info) && preferredDisplay==info.szDevice) {
+        *reinterpret_cast<HMONITOR*>(data)=monitor;
+        return FALSE;
+    }
+    return TRUE;
+}
+POINT restoreOffset(RECT area,POINT offset,int scale) {
+    return {area.left+MulDiv(offset.x,scale,96),area.top+MulDiv(offset.y,scale,96)};
+}
 int taskLift=0; // Temporary vertical offset when the expanded list meets the work area edge.
 double weight=0,from=0;
 ULONGLONG motionStart=0;
@@ -240,6 +271,7 @@ void loadConfig() {
     resetsEnabled=true;
     longTaskMinutes=10;
     preferredPosition.reset();
+    preferredDisplay.clear();
     startPassThrough=false;
     configReadable=readBytes(config,savedConfig);
     // Legacy files omitted the theme entry for a fixed dark palette.
@@ -259,6 +291,13 @@ void loadConfig() {
     for(auto& line:lines) {
         if(!line.empty() && line.back()==L'\r') line.pop_back();
         if(line==L"single") single=true;
+        wchar_t device[32];
+        POINT offset{};
+        if(swscanf(line.c_str(),L"display=%ld %ld %31ls",&offset.x,&offset.y,device)==3 &&
+           offset.x>=0 && offset.x<100000 && offset.y>=0 && offset.y<100000) {
+            preferredDisplay=device;
+            displayOffset=offset;
+        }
         if(line==L"light") applyTheme(Theme::Light);
         if(line==L"theme=system") applyTheme(Theme::System);
         if(line==L"mini") view=Mini;
@@ -297,7 +336,15 @@ void loadConfig() {
 }
 void rememberPosition() {
     RECT r;
-    if(GetWindowRect(win,&r)) preferredPosition=POINT{unit(r.left),unit(r.top+taskLift)};
+    if(!GetWindowRect(win,&r)) return;
+    preferredPosition=POINT{unit(r.left),unit(r.top+taskLift)};
+    preferredDisplay.clear();
+    MONITORINFOEXW info{};
+    info.cbSize=sizeof(info);
+    if(GetMonitorInfoW(MonitorFromWindow(win,MONITOR_DEFAULTTONEAREST),&info)) {
+        preferredDisplay=info.szDevice;
+        displayOffset={unit(r.left-info.rcWork.left),unit(r.top+taskLift-info.rcWork.top)};
+    }
 }
 bool writeConfig() {
     if(!configReadable) return false;
@@ -335,6 +382,8 @@ bool writeConfig() {
     if(used) fputs("used\r\n",file);
     if(!resetsEnabled) fputs("resetAlerts=off\r\n",file);
     fprintf(file,"longTaskMinutes=%d\r\n",longTaskMinutes);
+    if(!preferredDisplay.empty())
+        writeOption(L"display="+to_wstring(displayOffset.x)+L" "+to_wstring(displayOffset.y)+L" "+preferredDisplay);
     writeOption(memoryKeys[int(memoryScope)]);
     writeOption(memoryPercent?L"memoryUnit=percent":L"memoryUnit=size");
     writeOption(L"memoryLevels="+formatLevels(memoryLevels));
@@ -510,7 +559,8 @@ int footerHeight() {
 bool onTaskRow(int y) {
     return !compactMini && y>=height-footer && y<bodyHeight()-controlHeight;
 }
-void layout(bool restorePosition=false) {
+void changeScale(int scale);
+void layout(bool restorePosition=false,const RECT* suggested=nullptr) {
     compactMini=view==Mini && clickThrough();
     if(compactMini || unreadCount()<2) closeTasks();
     header=compactMini?0:24;
@@ -519,11 +569,27 @@ void layout(bool restorePosition=false) {
     RECT old;
     GetWindowRect(win,&old);
     int x=old.left,y=old.top+taskLift;
-    if(restorePosition && preferredPosition) {x=px(preferredPosition->x);y=px(preferredPosition->y);}
+    HMONITOR target=nullptr;
+    if(suggested) {x=suggested->left;y=suggested->top;}
+    if(restorePosition && preferredPosition) {
+        x=MulDiv(preferredPosition->x,systemDpi,96);
+        y=MulDiv(preferredPosition->y,systemDpi,96);
+        if(!preferredDisplay.empty()) {
+            EnumDisplayMonitors(nullptr,nullptr,findDisplay,reinterpret_cast<LPARAM>(&target));
+            if(!target) target=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
+        }
+    }
+    if(!target) target=MonitorFromPoint({x,y},restorePosition?MONITOR_DEFAULTTOPRIMARY:MONITOR_DEFAULTTONEAREST);
     MONITORINFO info{};
     info.cbSize=sizeof(info);
-    GetMonitorInfoW(MonitorFromPoint({x,y},MONITOR_DEFAULTTONEAREST),&info);
+    if(!GetMonitorInfoW(target,&info)) return;
     RECT area=info.rcWork;
+    UINT dx,dy;
+    if(perMonitor && SUCCEEDED(monitorDpi(target,0,&dx,&dy))) changeScale(dx);
+    if(restorePosition && !preferredDisplay.empty()) {
+        auto point=restoreOffset(area,displayOffset,dpi);
+        x=point.x;y=point.y;
+    }
     width=view==Full?316:view==Mini?260:240;
     int total=contentHeight();
     viewHeight=min(total,max(1,min(unit((area.bottom-area.top)*72/100),unit(area.bottom-area.top)-header-footer)));
@@ -535,10 +601,12 @@ void layout(bool restorePosition=false) {
     int anchor=y;
     y=max<int>(area.top,min<int>(y,area.bottom-px(height)));
     taskLift=std::clamp(anchor-y,0,px(taskExtraHeight()));
+    placing=true;
     if(old.right-old.left!=px(width) || old.bottom-old.top!=px(height)) {
         SetWindowPos(win,nullptr,x,y,px(width),px(height),SWP_NOACTIVATE|SWP_NOZORDER);
     } else if(restorePosition || old.left!=x || old.top!=y)
         SetWindowPos(win,nullptr,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
+    placing=false;
     if(useRegion) applyRegion();
     invalidate();
 }
@@ -1431,8 +1499,52 @@ void syncMemory() {
         if(memoryHeight() && !schedule.hidden && compactMini && tip) SetTimer(win,MemoryHover,idleHoverMs,nullptr);
     }
 }
+// Panels can stay on another screen when the widget moves. Only exchange
+// drawing resources during synchronous off-screen painting.
+struct PanelScale {
+    int scale=96,created=0;
+    HFONT local[std::size(fontSizes)]{};
+    void reset() {
+        for(auto& font:local) {if(font) DeleteObject(font);font=nullptr;}
+        created=0;
+    }
+    int logical(int n) const {return MulDiv(n,96,scale);}
+    void adjust(RECT& rect,DWORD style) {
+        scale=dpi;
+        static auto adjustDpi=reinterpret_cast<BOOL(WINAPI*)(LPRECT,DWORD,BOOL,DWORD,UINT)>(
+            GetProcAddress(GetModuleHandleW(L"user32.dll"),"AdjustWindowRectExForDpi"));
+        if(!perMonitor || !adjustDpi || !adjustDpi(&rect,style,FALSE,0,dpi))
+            AdjustWindowRect(&rect,style,FALSE);
+    }
+    struct Paint {
+        PanelScale& owner;
+        int previous=dpi;
+        Paint(PanelScale& panel,Buffer& surface):owner(panel) {
+            if(panel.created!=panel.scale) {surface.reset();panel.reset();}
+            dpi=panel.scale;
+            std::swap(fonts,panel.local);
+            if(!panel.created) {makeFonts();panel.created=dpi;}
+        }
+        ~Paint() {std::swap(fonts,owner.local);dpi=previous;}
+    };
+    void resize(HWND hwnd,WPARAM wp,LPARAM lp) {
+        scale=HIWORD(wp);
+        auto& r=*reinterpret_cast<RECT*>(lp);
+        SetWindowPos(hwnd,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,SWP_NOACTIVATE|SWP_NOZORDER);
+        InvalidateRect(hwnd,nullptr,FALSE);
+    }
+};
 #include "memory_window.h"
 #include "usage_window.h"
+void changeScale(int scale) {
+    if(scale<=0 || scale==dpi) return;
+    buffer.reset();
+    frame.reset();
+    hideChipTip();
+    dpi=scale;
+    makeFonts();
+    if(tip) SendMessageW(tip,TTM_SETMAXTIPWIDTH,0,px(350));
+}
 void paintContents() {
     lines.clear();hits.clear();
     box(0,0,width,height,compactMini?colors().card:colors().background);
@@ -2568,6 +2680,8 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         return TRUE;
     }
     case WM_SETTINGCHANGE:
+        if(win && wp==SPI_SETWORKAREA) layout(true);
+        [[fallthrough]];
     case WM_THEMECHANGED:
         checkAlertMotion();
         if(theme==Theme::System) {
@@ -2772,6 +2886,12 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         return 0;
     case WM_EXITSIZEMOVE:
         taskLift=0;layout();rememberPosition();save();return 0;
+    case WM_DPICHANGED:
+        if(win && !placing && lp) {
+            changeScale(HIWORD(wp));
+            layout(false,reinterpret_cast<const RECT*>(lp));
+        }
+        return 0;
     case WM_DISPLAYCHANGE:
         if(win) {
             layout(true);
@@ -2854,8 +2974,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     HANDLE mutex=CreateMutexW(nullptr,TRUE,testing?L"Local\\AiMeterPreview":L"Local\\AiMeterWidget");
     if(!mutex || GetLastError()==ERROR_ALREADY_EXISTS) return testing?2:0;
     SetPriorityClass(GetCurrentProcess(),BELOW_NORMAL_PRIORITY_CLASS);
-    SetProcessDPIAware();
-    auto dc=GetDC(nullptr);dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(nullptr,dc);
+    initScaling();
     load();
     if(testing) {sample();widgetPulse=trayPulse=untilRead;}
     if(testing && wstring(args).find(L"--preview-long")!=wstring::npos) {
