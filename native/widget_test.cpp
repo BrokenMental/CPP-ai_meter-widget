@@ -364,8 +364,13 @@ static void testMonitorRestore() {
     layout(true);
     RECT r;
     assert(GetWindowRect(win,&r) && r.left!=missing);
+    assert(resetsEnabled);
+    resetsEnabled=false;
     assert(writeConfig());
+    resetsEnabled=true;
     loadConfig();
+    assert(!resetsEnabled);
+    resetsEnabled=true;
     assert(preferredPosition && preferredPosition->x==missing && preferredPosition->y==32);
 
     // A manual move supersedes the disconnected monitor, even with a pending retry.
@@ -470,6 +475,53 @@ static void testMemoryLevels() {
     assert(memoryLevel()==0);
 }
 
+static void testResetAlerts() {
+    ResetAlerts alerts;
+    Source a(L"Codex"),b(L"Claude Code");
+    a.selected=b.selected=true;
+    a.accept(L"time\t100\nrow\t\t5시간\t0\t120\t0\t\nrow\t\t주간\t50\t200\t0\t\n",100);
+    b.accept(L"time\t100\nrow\tDemo\t5시간\t40\t120\t0\t\n",100);
+    alerts.observe(a,100);
+    alerts.observe(a,101);
+    alerts.observe(b,102);
+    a.accept(L"error\t조회 실패",103);
+    alerts.observe(a,103);
+    assert(alerts.upcoming.size()==3 && alerts.next()==120);
+    vector<wstring> notices;
+    auto notify=[&](const wstring& text){notices.push_back(text);return true;};
+    assert(alerts.dispatch(119,{},notify)==120 && notices.empty());
+    assert(alerts.dispatch(120,{false,true,false},notify)==LLONG_MAX);
+    assert(alerts.dispatch(121,{false,false,true},notify)==LLONG_MAX && notices.empty());
+    // Windows is busy. A new cycle must not replace the delayed alert.
+    assert(alerts.dispatch(122,{},[](const wstring&){return false;})==152);
+    b.accept(L"time\t123\nrow\tDemo\t5시간\t20\t300\t0\t\n",123);
+    alerts.observe(b,123);
+    assert(alerts.dispatch(152,{true,false,false},notify)==200 && notices.size()==1);
+    assert(notices.front().find(L"Codex · 5시간")!=wstring::npos);
+    assert(notices.front().find(L"Claude Code · Demo · 5시간")!=wstring::npos);
+    alerts.dispatch(152,{},notify);
+    assert(notices.size()==1);
+    a.error.clear();
+    alerts.observe(a,110); // Clock rollback cannot re-arm a delivered cycle.
+    assert(alerts.next()==200);
+    a.rows[1].reset=210;
+    alerts.observe(a,160);
+    assert(alerts.dispatch(200,{},notify)==210 && notices.size()==1);
+    assert(alerts.dispatch(210,{},notify)==300 && notices.size()==2);
+    assert(alerts.dispatch(300,{},notify)==LLONG_MAX && notices.size()==3);
+    a.rows={{L"",L"미사용",L"",100,400},{L"",L"잔액",L"$1",-1,400},
+            {L"",L"과거",L"",0,299},{L"",L"시각 없음",L"",25,0}};
+    alerts.observe(a,301);
+    assert(alerts.upcoming.empty());
+    a.rows={{wstring(300,L'가'),L"테스트",L"",10,400}};
+    alerts.observe(a,302);
+    alerts.advance(400);
+    assert(!alerts.message().empty() && alerts.message().size()<256);
+    a.selected=false;
+    alerts.observe(a,401);
+    assert(alerts.due.empty());
+    puts("Quota reset deadlines, suppression, grouping and retry passed");
+}
 static void testUsageHistory(const wstring& file) {
     using namespace UsagePanel;
     History data;
@@ -502,6 +554,7 @@ static void testUsageHistory(const wstring& file) {
     puts("Usage history, persistence, units and four time ranges passed");
 }
 int main() {
+    testResetAlerts();
     testMemoryLevels();
     testMemoryCache();
     assert(memoryScope==MemoryScope::Widget && !memoryPercent);
@@ -625,15 +678,17 @@ int main() {
         assert(GetMenuItemID(menu,1)==TogglePassThrough);
         auto state=GetMenuState(menu,TogglePassThrough,MF_BYCOMMAND);
         assert(state!=UINT(-1) && bool(state&MF_CHECKED)==enabled);
-        assert(GetMenuItemCount(menu)==10);
+        assert(GetMenuItemCount(menu)==11);
         assert(GetMenuState(menu,2,MF_BYPOSITION)&MF_SEPARATOR);
         assert(GetMenuItemID(menu,3)==Refresh);
         assert(GetMenuItemID(menu,4)==ConnectAi);
         assert(GetSubMenu(menu,5));
         assert(GetMenuItemID(menu,6)==MemoryView);
         assert(GetMenuItemID(menu,7)==UsageView);
-        assert(GetMenuItemID(menu,8)==(schedule.hidden?ShowWidget:Hide));
-        assert(GetMenuItemID(menu,9)==Exit);
+        assert(GetMenuItemID(menu,8)==ToggleResets);
+        assert(bool(GetMenuState(menu,ToggleResets,MF_BYCOMMAND)&MF_CHECKED)==resetsEnabled);
+        assert(GetMenuItemID(menu,9)==(schedule.hidden?ShowWidget:Hide));
+        assert(GetMenuItemID(menu,10)==Exit);
         DestroyMenu(menu);
         proc(win,WM_COMMAND,TogglePassThrough,0);
         assert(clickThrough()!=enabled);

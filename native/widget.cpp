@@ -16,6 +16,7 @@
 #include <unordered_set>
 #include <climits>
 #include "model.h"
+#include "reset_alerts.h"
 #include "child.h"
 #include "activity.h"
 #include "codex_status.h"
@@ -26,8 +27,11 @@ constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3,
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
-enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover, TaskClock};
-enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView, UsageView};
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover, TaskClock, ResetTimer};
+enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView, UsageView, ToggleResets};
+ResetAlerts resetAlerts;
+bool resetsEnabled=true;
+void syncResets();
 struct Palette {
     COLORREF background,card,muted,text,strong,accent,warning,critical,rail,button,group,error;
 };
@@ -214,6 +218,7 @@ bool readBytes(const wstring& path,std::optional<std::string>& result) {
     return fclose(file)==0 && ok;
 }
 void loadConfig() {
+    resetsEnabled=true;
     preferredPosition.reset();
     startPassThrough=false;
     configReadable=readBytes(config,savedConfig);
@@ -240,6 +245,7 @@ void loadConfig() {
         if(line==L"simple") view=Simple;
         if(line==L"passThrough") startPassThrough=true;
         if(line==L"used") used=true;
+        if(line==L"resetAlerts=off") resetsEnabled=false;
         if(readPulseOption(line) || readMemoryOption(line) || readMemoryLevels(line)) continue;
         if(line.find(L"codexAlerts=")==0) {
             auto value=line.substr(12);
@@ -305,6 +311,7 @@ bool writeConfig() {
     if(savedView==Mini) fputs("mini\r\n",file);
     if(savedView==Simple) fputs("simple\r\n",file);
     if(used) fputs("used\r\n",file);
+    if(!resetsEnabled) fputs("resetAlerts=off\r\n",file);
     writeOption(memoryKeys[int(memoryScope)]);
     writeOption(memoryPercent?L"memoryUnit=percent":L"memoryUnit=size");
     writeOption(L"memoryLevels="+formatLevels(memoryLevels));
@@ -1802,6 +1809,8 @@ void settingsChanged(const wstring& command) {
             if(i==1) deferredAgy.clear();
             if(current==int(i)) discard=true;
             s.rows.clear();s.error.clear();s.queried=s.dataTime=0;s.dataMillis=0;
+            resetAlerts.remove(s.name,true);
+            syncResets();
         }
         lastQuery=0;
         for(auto& item:sources) lastQuery=max(lastQuery,item.queried);
@@ -1875,6 +1884,10 @@ void readWorker() {
                     source.dataMillis=0;
                 }
                 UsagePanel::record(source,now);
+                if(resetsEnabled) {
+                    resetAlerts.observe(source,now);
+                    syncResets();
+                }
                 if((current==3 || current==4 || current==6) && hadData && changed && source.error.empty()) {
                     plans[current].activity(now);
                     followActivity(current);
@@ -1971,6 +1984,7 @@ HMENU widgetMenu() {
     appendCodexStatuses(menu);
     AppendMenuW(menu,MF_STRING,MemoryView,L"메모리");
     AppendMenuW(menu,MF_STRING,UsageView,L"사용량 통계");
+    AppendMenuW(menu,MF_STRING|(resetsEnabled?MF_CHECKED:MF_UNCHECKED),ToggleResets,L"한도 초기화 알림");
     if(schedule.hidden) AppendMenuW(menu,MF_STRING,ShowWidget,L"위젯 표시");
     else AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
@@ -2195,6 +2209,32 @@ constexpr UINT checkTerminalFocus=WM_APP+4;
 HWINEVENTHOOK foregroundHook=nullptr,titleHook=nullptr;
 wstring balloonSession;
 ULONGLONG balloonStarted=0;
+bool resetBalloon=false;
+bool balloonBusy() {
+    return (resetBalloon || !balloonSession.empty()) && GetTickCount64()-balloonStarted<30000;
+}
+bool showResetNotice(const wstring& message) {
+    QUERY_USER_NOTIFICATION_STATE state;
+    if(balloonBusy() || FAILED(SHQueryUserNotificationState(&state)) || state!=QUNS_ACCEPTS_NOTIFICATIONS) return false;
+    auto notice=tray;
+    notice.uFlags=NIF_INFO|NIF_REALTIME;
+    notice.dwInfoFlags=NIIF_INFO|NIIF_RESPECT_QUIET_TIME|NIIF_NOSOUND;
+    wcscpy(notice.szInfoTitle,L"한도 초기화 예정 시각 도달");
+    wcsncpy(notice.szInfo,message.c_str(),std::size(notice.szInfo)-1);
+    notice.szInfo[std::size(notice.szInfo)-1]=0;
+    if(!Shell_NotifyIconW(NIM_MODIFY,&notice)) return false;
+    balloonSession.clear();
+    resetBalloon=true;
+    balloonStarted=GetTickCount64();
+    return true;
+}
+void syncResets() {
+    KillTimer(win,ResetTimer);
+    if(testing || !resetsEnabled || !tray.hWnd) return;
+    auto now=time(nullptr);
+    auto next=resetAlerts.dispatch(now,schedule,showResetNotice);
+    if(next!=LLONG_MAX) SetTimer(win,ResetTimer,UINT(min<time_t>(next-now,86400)*1000),nullptr);
+}
 
 void CALLBACK terminalChanged(HWINEVENTHOOK,DWORD event,HWND window,LONG object,LONG,DWORD,DWORD) {
     if(event==EVENT_OBJECT_NAMECHANGE && (object!=OBJID_WINDOW || window!=GetForegroundWindow())) return;
@@ -2299,7 +2339,7 @@ void updateCodexAlerts(const CodexStatus* alert) {
     if(audible(alert))
         PlaySoundW(reinterpret_cast<LPCWSTR>(alertWave().data()),nullptr,SND_ASYNC|SND_MEMORY|SND_NODEFAULT);
     // The tray callback carries no notification ID. Keep one click target per balloon.
-    if(!balloonSession.empty() && GetTickCount64()-balloonStarted<30000) return;
+    if(balloonBusy()) return;
     QUERY_USER_NOTIFICATION_STATE state;
     if(FAILED(SHQueryUserNotificationState(&state)) || state!=QUNS_ACCEPTS_NOTIFICATIONS) return;
     auto notice=tray;
@@ -2313,6 +2353,7 @@ void updateCodexAlerts(const CodexStatus* alert) {
     auto session=alert->session;
     if(Shell_NotifyIconW(NIM_MODIFY,&notice)) {
         balloonSession=session;
+        resetBalloon=false;
         balloonStarted=GetTickCount64();
     }
 }
@@ -2384,7 +2425,9 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             if(!settingsQueued) readSettings();
         }
         return 0;
+    case WM_TIMECHANGE:syncResets();break;
     case WM_TIMER:
+        if(wp==ResetTimer) {syncResets();return 0;}
         if(wp==TaskClock) {
             syncTaskClock();
             if(taskTicking) {
@@ -2449,12 +2492,14 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case WM_WTSSESSION_CHANGE:
         if(wp==WTS_SESSION_LOCK || wp==WTS_SESSION_UNLOCK) {
             schedule.locked=wp==WTS_SESSION_LOCK;pauseOrResume();
+            syncResets();
             if(!schedule.locked) updateCodexAlerts(nullptr);
         }
         return 0;
     case WM_POWERBROADCAST:
         if(wp==PBT_APMSUSPEND || wp==PBT_APMRESUMEAUTOMATIC || wp==PBT_APMRESUMESUSPEND) {
             schedule.suspended=wp==PBT_APMSUSPEND;pauseOrResume();
+            syncResets();
             if(!schedule.suspended) updateCodexAlerts(nullptr);
         }
         return TRUE;
@@ -2480,6 +2525,11 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         case Settings:openSettings();break;
         case MemoryView:openMemoryWindow();break;
         case UsageView:UsagePanel::open();break;
+        case ToggleResets:
+            resetsEnabled=!resetsEnabled;
+            resetAlerts.upcoming.clear();resetAlerts.due.clear();
+            if(resetsEnabled) for(auto& source:sources) resetAlerts.observe(source,time(nullptr));
+            syncResets();save();break;
         case ConnectAi:openSettings(true);break;
         case Refresh:beginPoll();break;
         case Hide:hide();break;
@@ -2540,12 +2590,18 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case Tray:
         if(lp==WM_LBUTTONUP) restore();
         else if(lp==WM_RBUTTONUP) popup(true);
+        else if(lp==NIN_BALLOONUSERCLICK && resetBalloon) {
+            resetBalloon=false;
+            UsagePanel::open();
+        }
         else if(lp==NIN_BALLOONUSERCLICK && !balloonSession.empty()) {
             auto session=balloonSession;
             balloonSession.clear();
             selectSession(session);
         }
-        else if(lp==NIN_BALLOONHIDE || lp==NIN_BALLOONTIMEOUT) balloonSession.clear();
+        else if(lp==NIN_BALLOONHIDE || lp==NIN_BALLOONTIMEOUT) {
+            balloonSession.clear();resetBalloon=false;
+        }
         return 0;
     case WM_ENDSESSION:
         if(wp) flushSave();

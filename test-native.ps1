@@ -326,7 +326,8 @@ try {
     $menu=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$menuCondition)
     if(!$menu){throw 'Widget menu unavailable'}
     $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
-    $widgetCommands=0..9 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    $widgetCommands=0..10 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    if($widgetCommands[8] -ne 11){throw 'Quota reset menu missing'}
     if($widgetCommands[7] -ne 10){throw 'Usage menu missing'}
     if($widgetCommands[6] -ne 9){throw 'Memory menu missing'}
     if($widgetCommands[1] -ne 5 -or $widgetCommands[3] -ne 2){throw 'Widget pass-through or refresh missing'}
@@ -522,7 +523,7 @@ try {
     if(!$menu){throw 'Tray menu unavailable while settings open'}
     $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
     if([MeterWindow]::GetMenuState($items,5,0) -band 8){throw 'Tray checkmark out of sync'}
-    $trayCommands=0..9 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    $trayCommands=0..10 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
     if(($trayCommands -join ',') -ne ($widgetCommands -join ',')){throw 'Widget and tray menus differ'}
     # Dispatch the menu's actual command without moving the user's pointer.
     $command=[MeterWindow]::GetMenuItemID($items,1)
