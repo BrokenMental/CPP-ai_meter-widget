@@ -1,4 +1,4 @@
-# Windows PowerShell 5.1. Keep all installations and CLI profiles inside the build tree.
+﻿# Windows PowerShell 5.1. Keep all installations and CLI profiles inside the build tree.
 param([string]$OutDir='bin',[string]$Fixture,[int]$OwnerId,[long]$Window,[switch]$CodexCli)
 $ErrorActionPreference='Stop'
 $dir=(Resolve-Path "$PSScriptRoot\$OutDir").Path
@@ -24,7 +24,7 @@ foreach($path in $paths){
     if(!$path.StartsWith("$Fixture\")){throw 'Non-fixture configuration'}
 }
 if($OwnerId){
-    $arguments=[string[]]@('--settings',"$OwnerId","$Window",'--native','--connect-ai','Claude Code','GitHub Copilot','DeepSeek')
+    $arguments=[string[]]@('--settings',"$OwnerId","$Window",'--native','--connect-ai','helperError=2','Claude Code','GitHub Copilot','DeepSeek')
     $a.EntryPoint.Invoke($null,(,$arguments))
     return
 }
@@ -35,8 +35,7 @@ function New-AlertPlan([int]$index,[bool]$remove=$false) {
 }
 function Save-AlertPlan($plan) {$planType.GetMethod('Save',$instance).Invoke($plan,@($false))}
 function Update-Relay {$helper.GetMethod('UpdateInstalled',$static).Invoke($null,$null)}
-Update-Relay
-if(Test-Path $relay){throw 'Installed before consent'}
+if((Update-Relay).ToString() -ne 'None' -or (Test-Path $relay)){throw 'Installed before consent'}
 [IO.File]::WriteAllText($paths[1],'{"other":1,"hooks":{"Stop":[{"hooks":[{"command":"other"}]}]}}')
 $target.SetValue($null,"$Fixture\old folder's\AiMeterWidget.Forms.exe")
 foreach($i in 0..3){Save-AlertPlan (New-AlertPlan $i)}
@@ -52,7 +51,7 @@ foreach($i in 0..3){
 }
 $codex=([IO.File]::ReadAllText($paths[0]) | ConvertFrom-Json).hooks
 if(@($codex.psobject.Properties).Count -ne 9 -or $codex.Stop.Count -ne 1 -or !$codex.Stop[0].hooks[0].command.Contains($relay)){throw 'Duplicate Codex hook'}
-$helper.GetMethod('Install',$static).Invoke($null,@($true))
+[void]$helper.GetMethod('Install',$static).Invoke($null,@($true))
 if((Get-FileHash $relay).Hash -ne (Get-FileHash $exe).Hash){throw 'Relay mismatch'}
 if($CodexCli){
     $a.GetType('CodexLauncher').GetMethod('Trust',$static).Invoke($null,@($paths[0]))
@@ -84,9 +83,52 @@ $removalType.GetMethod('Apply',$instance).Invoke((New-Removal),$null)
 $claude=[IO.File]::ReadAllText($paths[1]) | ConvertFrom-Json
 if($claude.other -ne 1 -or $claude.hooks.Stop.Count -ne 1 -or $claude.hooks.Stop[0].hooks[0].command -ne 'other'){throw 'Unrelated settings lost'}
 if((Test-Path $relay) -or (Test-Path $paths[3])){throw 'Uninstall failed'}
-Update-Relay
-if(Test-Path $relay){throw 'Reinstalled after removal'}
+if((Update-Relay).ToString() -ne 'None' -or (Test-Path $relay)){throw 'Reinstalled after removal'}
 'Four providers migrated, deduplicated, preserved other settings, rejected stale review and uninstalled'
+$requestType=$a.GetType('AiLauncher+Request')
+function Invoke-FailingRequest([string]$provider) {
+    $request=[Activator]::CreateInstance($requestType,$instance,$null,@($provider),$null)
+    $run=$requestType.GetMethod('Run',$instance)
+    [void]$run.Invoke($request,@($false))
+    if(!$requestType.GetField('Details',$instance).GetValue($request)){throw 'Review failed'}
+    [void]$run.Invoke($request,@($true))
+    $failure=$requestType.GetField('Error',$instance).GetValue($request)
+    if(!$failure){throw 'Expected connection failure'}
+    return $failure
+}
+$env:PATH=$Fixture+';'+$env:PATH
+[IO.File]::WriteAllText("$Fixture\claude.cmd",'@exit /b 1')
+function Test-LockedProfile {
+    $lock=[IO.File]::Open($paths[1],'Open','Read','Read')
+    try {$failure=Invoke-FailingRequest 'Claude Code'} finally {$lock.Dispose()}
+    if($failure -notmatch '잠금|사용 중'){throw "Missing remedy: $failure"}
+}
+[IO.File]::WriteAllText($relay,'not a relay')
+$failure=Invoke-FailingRequest 'Claude Code'
+if($failure -notlike '*도우미 설치 실패*파일*' -or [IO.File]::ReadAllText($relay) -ne 'not a relay'){throw "Conflict: $failure"}
+if((Update-Relay).ToString() -ne 'Invalid'){throw 'Missing invalid file warning'}
+Move-Item -LiteralPath $relay -Destination "$Fixture\conflict.txt"
+Test-LockedProfile
+if(Test-Path $relay){throw 'Unused new copy survived a failed settings write'}
+# Simulate a Codex app-server that exits before answering hooks/list.
+[IO.File]::WriteAllText("$Fixture\empty.cs",'class Empty { static void Main() {} }')
+& "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo "/out:$Fixture\codex.exe" "$Fixture\empty.cs"
+if($LASTEXITCODE){throw 'Mock CLI compilation failed'}
+$before=(Get-FileHash $paths[0]).Hash
+$failure=Invoke-FailingRequest 'Codex'
+if((Test-Path $relay) -or (Get-FileHash $paths[0]).Hash -ne $before){throw 'Trust rollback or new copy cleanup failed'}
+[IO.File]::WriteAllText($paths[2],'{')
+Test-LockedProfile
+if(!(Test-Path $relay)){throw 'Removed copy with unreadable settings'}
+[IO.File]::WriteAllText($paths[2],'{}')
+Move-Item -LiteralPath $relay -Destination "$Fixture\retained.exe"
+Save-AlertPlan (New-AlertPlan 3)
+Test-LockedProfile
+if(!(Test-Path $relay)){throw 'Removed shared relay'}
+Save-AlertPlan (New-AlertPlan 3 $true)
+Test-LockedProfile
+if(!(Test-Path $relay)){throw 'Removed pre-existing relay'}
+'Failed config and trust cleanup passed, shared and pre-existing copies retained'
 foreach($version in '1.0.0.0','99.0.0.0'){
     $src="$Fixture\fixture.cs"
     [IO.File]::WriteAllText($src,('using System.Reflection; [assembly: AssemblyProduct("AI Meter Widget")] [assembly: AssemblyVersion("'+$version+'")] class Test {static void Main(){}}'))
@@ -94,9 +136,10 @@ foreach($version in '1.0.0.0','99.0.0.0'){
     if($LASTEXITCODE){throw 'Fixture compilation failed'}
     $original=(Get-FileHash $relay).Hash
     $lock=[IO.File]::Open($relay,'Open','Read','Read')
-    try {Update-Relay} finally {$lock.Dispose()}
+    try {$issue=Update-Relay} finally {$lock.Dispose()}
+    if($version.StartsWith('1.') -and "$issue" -notin 'Locked','Denied'){throw "Missing lock diagnosis: $issue"}
     if((Get-FileHash $relay).Hash -ne $original){throw 'Locked relay changed'}
-    Update-Relay
+    if((Update-Relay).ToString() -ne 'None'){throw 'Failed to clear update warning'}
     $expected=if($version.StartsWith('99')){$original}else{(Get-FileHash $exe).Hash}
     if((Get-FileHash $relay).Hash -ne $expected){throw "Update policy $version"}
 }

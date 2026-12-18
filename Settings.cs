@@ -236,6 +236,7 @@ static class Settings {
         readonly TextBlock hint;
         readonly FrameworkElement main,review,notice;
         readonly StackPanel list;
+        AlertHelper.Problem updateProblem;
         AiLauncher.Removal removal;
         bool busy;
         AiLauncher.Request[] pending;
@@ -265,6 +266,9 @@ static class Settings {
             notice=(FrameworkElement)dialog.FindName("RestartNotice");
             connect=(Button)dialog.FindName("ConnectAi");
             hint=(TextBlock)dialog.FindName("AlertHint");
+            const string prefix="helperError=";
+            string problem=args.FirstOrDefault(s=>s.StartsWith(prefix,StringComparison.Ordinal));
+            if(problem!=null) Enum.TryParse(problem.Substring(prefix.Length),out updateProblem);
             main=(FrameworkElement)dialog.FindName("MainPage");
             review=(FrameworkElement)dialog.FindName("Consent");
             approve=(Button)dialog.FindName("Approve");
@@ -306,6 +310,8 @@ static class Settings {
                     return IntPtr.Zero;
                 });
             };
+            if(updateProblem!=AlertHelper.Problem.None)
+                dialog.ContentRendered+=delegate {hint.BringIntoView();};
             if(args.Contains("--connect-ai")) dialog.ContentRendered+=delegate {if(pending==null) Begin();};
         }
         public void AddRow(Grid row,CheckBox item,string name) {
@@ -353,7 +359,14 @@ static class Settings {
             }
             notice.Visibility=registered?Visibility.Visible:Visibility.Collapsed;
             connect.IsEnabled=candidates.Count>0;
-            hint.Text=connect.IsEnabled?"알림 연결을 누르면 도우미 설치와 기존 연결 이전을 검토합니다.":
+            var errors=results.Values.Where(r=>r.Error!=null && enabled.Contains(r.Name))
+                .Select(r=>r.Name+" · "+r.Error).ToList();
+            if(errors.Count>0) errors.Add("문제를 해결한 뒤 AI 작업 알림 연결을 다시 누르세요.");
+            if(updateProblem!=AlertHelper.Problem.None)
+                errors.Add("알림 도우미 업데이트 실패 · "+AlertHelper.Advice(updateProblem)+
+                    " 설정을 닫으면 다시 시도합니다.\n"+AlertHelper.Target);
+            hint.SetResourceReference(TextBlock.ForegroundProperty,errors.Count>0?"MeterError":"MeterSecondary");
+            hint.Text=errors.Count>0?String.Join("\n",errors):connect.IsEnabled?"알림 연결을 누르면 도우미 설치와 기존 연결 이전을 검토합니다.":
                 registered?"위젯 하단에서 작업 상태를 확인하세요.":
                 enabled.Any(AiLauncher.Supports)?"알림을 받으려면 해당 CLI를 설치한 뒤 설정을 다시 여세요.":"아래에서 알림을 지원하는 AI를 켜세요.";
         }
@@ -381,6 +394,7 @@ static class Settings {
         void Remove() {
             try {
                 removal.Apply();
+                updateProblem=AlertHelper.Problem.None;
                 results.Clear();
                 ReturnToList();
                 Emit("alerts=disconnected");
@@ -402,7 +416,8 @@ static class Settings {
             if(removal==null && pending!=null)
                 foreach(var request in pending.Where(r=>r.Details!=null)) results.Remove(request.Name);
             ReturnToList();
-            hint.Text="취소했습니다. 개인 설정은 변경되지 않았습니다.";
+            if(updateProblem==AlertHelper.Problem.None && !results.Values.Any(r=>r.Error!=null))
+                hint.Text="취소했습니다. 개인 설정은 변경되지 않았습니다.";
             connect.Focus();
         }
         async void Run(bool apply) {
@@ -418,6 +433,7 @@ static class Settings {
                     Set(request.Name,apply?"연결 중":"확인 중","Accent",hint.Text);
                     await System.Threading.Tasks.Task.Run(()=>request.Run(apply));
                     if(!window.IsVisible) return;
+                    if(apply && request.Error==null) updateProblem=AlertHelper.Problem.None;
                     results[request.Name]=request;
                 }
             } finally {busy=false;main.IsEnabled=true;}
@@ -435,7 +451,10 @@ static class Settings {
             }
             var changes=pending.Where(r=>r.Details!=null && r.Error==null).ToArray();
             int failed=pending.Count(r=>r.Error!=null);
-            if(apply || changes.Length==0) return;
+            if(apply || changes.Length==0) {
+                if(failed>0) hint.BringIntoView();
+                return;
+            }
             list.Children.Clear();
             foreach(var r in changes) {
                 var detail=new TextBlock {Text=r.Details,TextWrapping=TextWrapping.Wrap,FontSize=12,Margin=new Thickness(0,8,0,0)};

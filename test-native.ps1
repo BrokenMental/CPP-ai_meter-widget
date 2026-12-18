@@ -1,4 +1,4 @@
-param([string]$OutDir='bin',[switch]$TerminalTabs,[switch]$LocalHooks)
+﻿param([string]$OutDir='bin',[switch]$TerminalTabs,[switch]$LocalHooks)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $previewDir=(New-Item -ItemType Directory -Force (Join-Path $OutDir 'build\previews')).FullName
@@ -710,6 +710,7 @@ try {
         Start-Sleep -Milliseconds 250
         Save-BatchPreview 'batch-consent'
         Invoke-BatchControl 'Decline'
+        if((Find-BatchControl 'AlertHint').Current.Name -notlike '*업데이트 실패*사용 중*다시 시도*'){throw 'No update remedy in settings'}
         $copilotFile="$fixture\hooks\ai-meter-widget.json"
         $relay="$fixture\local\hooks\AiMeterWidget.Forms.exe"
         if((Test-Path $relay) -or (Test-Path "$fixture\settings.json") -or (Test-Path $copilotFile)){throw 'Consent wrote files before approval'}
@@ -718,6 +719,7 @@ try {
         [IO.File]::WriteAllText("$fixture\settings.json",'{')
         Invoke-BatchControl 'Approve'
         [void](Find-BatchControl 'ConnectAi')
+        if((Find-BatchControl 'AlertHint').Current.Name -notlike '*Claude Code*다시 누르세요*'){throw 'No failed provider remedy'}
         Save-BatchPreview 'batch-results'
         if(!(Test-Path $copilotFile) -or [IO.File]::ReadAllText("$fixture\settings.json") -ne '{'){throw 'Partial failure handling'}
         [IO.File]::WriteAllText("$fixture\settings.json",'{}')

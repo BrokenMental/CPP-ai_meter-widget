@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 using System.Threading;
 
 // Increase the revision whenever the installed relay changes, including between releases.
-[assembly: AssemblyVersion("1.4.0.1")]
+[assembly: AssemblyVersion("1.4.0.2")]
 [assembly: AssemblyProduct("AI Meter Widget")]
 
 static class AlertHelper {
@@ -14,11 +14,36 @@ static class AlertHelper {
     internal static readonly string Target=Path.Combine(Meter.Home,"hooks",FileName);
     static readonly string Source=typeof(AlertHelper).Assembly.Location;
 
+    // Only this numeric code crosses the status pipe. Never forward exception text to the tray.
+    internal enum Problem : byte { None, Busy, Locked, Denied, Full, Invalid, Other }
+    internal static Problem Classify(Exception ex) {
+        if(ex is TimeoutException) return Problem.Busy;
+        if(ex is UnauthorizedAccessException) return Problem.Denied;
+        if(ex is InvalidDataException || ex is BadImageFormatException || ex is FileNotFoundException)
+            return Problem.Invalid;
+        switch(ex.HResult&0xffff) {
+        case 32: case 33: case 1224:return Problem.Locked;
+        case 39: case 112:return Problem.Full;
+        case 5:return Problem.Denied;
+        default:return Problem.Other;
+        }
+    }
+    internal static string Advice(Problem problem) {
+        switch(problem) {
+        case Problem.Busy:return "다른 창에서 작업 알림을 설정 중입니다. 해당 작업이 끝날 때까지 기다리세요.";
+        case Problem.Locked:return "파일을 사용 중입니다. 작업이 끝나면 파일을 사용 중인 프로그램을 닫으세요.";
+        case Problem.Denied:return "접근이 거부되었습니다. 폴더 쓰기 권한과 파일 잠금을 확인하세요.";
+        case Problem.Full:return "저장 공간이 부족합니다. 디스크 여유 공간을 확보하세요.";
+        case Problem.Invalid:return "도우미 파일을 확인할 수 없습니다. 위젯 옆 원본과 설치 경로의 파일을 확인하세요.";
+        default:return "도우미 파일과 설치 폴더의 쓰기 권한을 확인하세요.";
+        }
+    }
+
     // Serialize registration changes and startup refreshes across widget copies.
     internal static void Locked(Action action) {
         using(var guard=new Mutex(false,@"Local\AiMeterAlertSetup")) {
             try {
-                if(!guard.WaitOne(0)) throw new IOException("다른 창에서 알림을 설정하고 있습니다. 잠시 후 다시 시도하세요.");
+                if(!guard.WaitOne(0)) throw new TimeoutException("다른 창에서 알림을 설정하고 있습니다. 잠시 후 다시 시도하세요.");
             } catch(AbandonedMutexException) {}
             try {action();} finally {guard.ReleaseMutex();}
         }
@@ -36,16 +61,21 @@ static class AlertHelper {
         using(var sha=SHA256.Create())
         using(var stream=File.OpenRead(path)) return sha.ComputeHash(stream);
     }
+    static bool Exists() {
+        try {File.GetAttributes(Target);return true;}
+        catch(FileNotFoundException) {return false;}
+        catch(DirectoryNotFoundException) {return false;}
+    }
     internal static bool Installed() {
-        return File.Exists(Target) && VersionOf(Target)!=null;
+        return Exists() && VersionOf(Target)!=null;
     }
 
     // Only the approved connection flow can create the first copy.
-    internal static void Install(bool allowCreate) {
-        bool exists=File.Exists(Target);
-        if(!exists && !allowCreate) return;
+    internal static bool Install(bool allowCreate) {
+        bool exists=Exists();
+        if(!exists && !allowCreate) return false;
         var version=VersionOf(Source);
-        if(exists && VersionOf(Target)>=version) return;
+        if(exists && VersionOf(Target)>=version) return false;
         Directory.CreateDirectory(Path.GetDirectoryName(Target));
         string temp=Target+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
@@ -55,11 +85,17 @@ static class AlertHelper {
             // The old executable remains in place until the verified file is ready.
             if(exists) File.Replace(temp,Target,null);
             else File.Move(temp,Target);
+            return !exists;
         } finally {if(File.Exists(temp)) File.Delete(temp);}
     }
-    internal static void UpdateInstalled() {
-        try {Locked(delegate {Install(false);});}
-        catch(Exception) { /* A running relay may be locked. Retry on the next registration probe. */ }
+    internal static Problem UpdateInstalled() {
+        try {Locked(delegate {Install(false);});return Problem.None;}
+        catch(Exception ex) {return Classify(ex);}
+    }
+    internal static void UndoCreation() {
+        if(!Exists()) return;
+        if(!Hash(Target).SequenceEqual(Hash(Source))) throw new IOException("도우미 파일이 변경되었습니다.");
+        Uninstall();
     }
     internal static void Uninstall() {
         if(Installed() && !String.Equals(Source,Target,StringComparison.OrdinalIgnoreCase)) File.Delete(Target);

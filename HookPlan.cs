@@ -17,7 +17,7 @@ sealed class HookPlan {
     readonly JavaScriptSerializer json=new JavaScriptSerializer();
     internal readonly string FilePath,Original,Updated;
     bool Found;
-    internal bool Legacy;
+    internal bool Legacy,UsesInstalled;
     internal bool Changed {get{return Original!=Updated;}}
 
     internal static string Command(string path,string flag) {
@@ -61,6 +61,7 @@ sealed class HookPlan {
             throw new InvalidDataException("직접 수정된 알림 항목을 보존했습니다. 설정을 확인하세요. "+FilePath);
         Found=true;
         if(path!=AlertHelper.Target) Legacy=true;
+        if(String.Equals(path,AlertHelper.Target,StringComparison.OrdinalIgnoreCase)) UsesInstalled=true;
     }
     static Map Group(bool codex,string name,string path) {
         var group=new Map();
@@ -111,12 +112,25 @@ sealed class HookPlan {
         return new {version=1,hooks=new {userPromptSubmitted=CopilotEvent(path,"--copilot-start"),
             agentStop=CopilotEvent(path,"--copilot-stop"),sessionEnd=CopilotEvent(path,"--copilot-end")}};
     }
+    // File.Exists also returns false on access errors. Cleanup must distinguish those from absent profiles.
+    static string Read(string file) {
+        try {return File.ReadAllText(file,Utf8);}
+        catch(FileNotFoundException) {return null;}
+        catch(DirectoryNotFoundException) {return null;}
+    }
     internal HookPlan(string provider,string file,bool remove) {
         FilePath=file;
-        Original=File.Exists(file)?File.ReadAllText(file,Utf8):null;
+        Original=Read(file);
         Updated=Original;
         var root=Original==null?new Map():json.Deserialize<Map>(Original);
         if(root==null) throw new InvalidDataException("개인 설정 파일을 확인하세요. "+file);
+        // Also protect direct references in custom commands outside the generated groups.
+        if(remove && Original!=null) {
+            string normalized=json.Serialize(root);
+            foreach(string path in new[]{AlertHelper.Target,AlertHelper.Target.Replace("'","''")})
+                if(normalized.IndexOf(json.Serialize(path).Trim('"'),StringComparison.OrdinalIgnoreCase)>=0)
+                    UsesInstalled=true;
+        }
         if(provider=="Codex" || provider=="Claude Code") {
             if(Groups(root,provider=="Codex",remove)) Updated=json.Serialize(root);
         } else if(provider=="Antigravity") {
@@ -141,7 +155,7 @@ sealed class HookPlan {
         } else throw new InvalidDataException("지원하지 않는 AI입니다.");
     }
     internal void CheckOriginal() {
-        if((File.Exists(FilePath)?File.ReadAllText(FilePath,Utf8):null)!=Original)
+        if(Read(FilePath)!=Original)
             throw new IOException("설정이 변경되었습니다. 다시 시도하세요.");
     }
     internal void Save(bool rollback) {
@@ -151,7 +165,7 @@ sealed class HookPlan {
         string temp=FilePath+"."+Guid.NewGuid().ToString("N")+".tmp";
         try {
             if(after!=null) File.WriteAllText(temp,after,Utf8);
-            if((File.Exists(FilePath)?File.ReadAllText(FilePath,Utf8):null)!=before)
+            if(Read(FilePath)!=before)
                 throw new IOException("설정이 변경되었습니다. 다시 시도하세요.");
             if(after==null) File.Delete(FilePath);
             else if(before==null) File.Move(temp,FilePath);

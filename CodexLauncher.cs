@@ -79,7 +79,32 @@ static class AiLauncher {
         HookPlan plan;
         internal Request(string name) {Name=name;}
         internal bool Migrating {get{return plan!=null && plan.Legacy;}}
+        // Called under the setup mutex only for a copy created by this request.
+        static string Cleanup() {
+            try {
+                for(int i=0;i<Names.Length;i++)
+                    if(new HookPlan(Names[i],ConfigPath(i),true).UsesInstalled)
+                        return " 기존 알림이 사용하는 도우미는 유지했습니다.";
+            } catch(Exception) {
+                return " 다른 알림 설정을 확인할 수 없어 도우미를 유지했습니다. 설정 파일을 확인하세요.";
+            }
+            try {AlertHelper.UndoCreation();return " 새로 설치한 도우미를 정리했습니다.";}
+            catch(Exception) {return " 도우미를 정리하지 못했습니다. 파일 잠금과 쓰기 권한을 확인하세요.";}
+        }
+        static string Explain(Exception ex,bool installing) {
+            if(installing || ex is TimeoutException)
+                return "도우미 설치 실패 · "+AlertHelper.Advice(AlertHelper.Classify(ex))+" "+AlertHelper.Target;
+            if(ex is InvalidDataException) return ex.Message;
+            if(ex is UnauthorizedAccessException || ex is IOException) {
+                var problem=AlertHelper.Classify(ex);
+                if(problem==AlertHelper.Problem.Other) return ex.Message;
+                return "개인 설정 변경 실패 · "+AlertHelper.Advice(problem);
+            }
+            return "CLI 버전과 개인 설정 파일의 형식 및 쓰기 권한을 확인하세요.";
+        }
         internal void Run(bool apply) {
+            bool installing=false;
+            string cleanup="";
             try {
                 int index=Array.IndexOf(Names,Name);
                 if(index<0) throw new InvalidDataException("작업 알림을 지원하지 않습니다.");
@@ -100,19 +125,27 @@ static class AiLauncher {
                     throw new InvalidDataException("설정을 다시 검토하세요.");
                 AlertHelper.Locked(delegate {
                     plan.CheckOriginal();
-                    AlertHelper.Install(true);
-                    plan.Save(false);
+                    installing=true;
+                    bool created=AlertHelper.Install(true);
+                    installing=false;
                     try {
-                        if(index==0) CodexLauncher.Trust(path);
+                        plan.Save(false);
+                        if(index==0) {
+                            try {CodexLauncher.Trust(path);}
+                            catch {
+                                try {plan.Save(true);}
+                                catch {throw new IOException("Codex 알림 설정을 복원하지 못했습니다. "+path);}
+                                throw;
+                            }
+                        }
                     } catch {
-                        plan.Save(true);
+                        if(created) cleanup=Cleanup();
                         throw;
                     }
                 });
                 Details=null;
             } catch(Exception ex) {
-                Error=ex is InvalidDataException || ex is IOException ? ex.Message :
-                    "CLI 버전과 개인 설정 파일의 형식 및 쓰기 권한을 확인하세요.";
+                Error=Explain(ex,installing)+cleanup;
             }
         }
     }
