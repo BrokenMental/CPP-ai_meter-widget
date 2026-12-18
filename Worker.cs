@@ -29,6 +29,7 @@ static class Worker {
             return;
         }
         if(args.Length==1 && args[0]=="--alert-registration") {
+            AlertHelper.UpdateInstalled();
             bool registered=Meter.Sources.Any(name=>AiLauncher.Status(name)==AiLauncher.Registration.Registered);
             using(var output=Console.OpenStandardOutput()) output.WriteByte(registered?(byte)1:(byte)0);
             return;

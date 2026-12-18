@@ -5,16 +5,19 @@ $previewDir=(New-Item -ItemType Directory -Force "$PSScriptRoot\$OutDir\build\pr
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient
 [Windows.Forms.Application]::EnableVisualStyles()
 $assembly=[Reflection.Assembly]::LoadFile("$PSScriptRoot\$OutDir\AiMeterWidget.Forms.exe")
-$installHooks=$assembly.GetType('AiLauncher').GetMethod('InstallHooks',[Reflection.BindingFlags]'Static,NonPublic')
-$no=[Func[string,bool]]{param($text) return $false}
-$yes=[Func[string,bool]]{param($text) return $true}
+$planType=$assembly.GetType('HookPlan')
+$planFlags=[Reflection.BindingFlags]'Instance,NonPublic'
+function New-HookPlan([string]$provider,[string]$file,[bool]$remove=$false) {
+    [Activator]::CreateInstance($planType,$planFlags,$null,@($provider,$file,$remove),$null)
+}
 foreach($provider in 'Claude Code','Antigravity','GitHub Copilot'){
     $file=[IO.Path]::Combine($previewDir,[guid]::NewGuid().ToString('N')+'.json')
     if($provider -eq 'Claude Code'){[IO.File]::WriteAllText($file,'{"theme":"dark","hooks":{"Stop":[{"hooks":[{"type":"command","command":"example"}]}]}}')}
     if($provider -eq 'Antigravity'){[IO.File]::WriteAllText($file,'{"existing":{"enabled":false}}')}
-    if($installHooks.Invoke($null,@($provider,$file,$no))){throw 'Consent declined'}
-    if(!$installHooks.Invoke($null,@($provider,$file,$yes))){throw 'Install failed'}
-    if(!$installHooks.Invoke($null,@($provider,$file,$no))){throw 'Unexpected repeated approval'}
+    $plan=New-HookPlan $provider $file
+    if(!$planType.GetProperty('Changed',$planFlags).GetValue($plan)){throw 'Missing review'}
+    $planType.GetMethod('Save',$planFlags).Invoke($plan,@($false))
+    if($planType.GetProperty('Changed',$planFlags).GetValue((New-HookPlan $provider $file))){throw 'Unexpected repeated approval'}
     $saved=Get-Content -Raw -Encoding UTF8 -LiteralPath $file | ConvertFrom-Json
     if($provider -eq 'Claude Code' -and ($saved.theme -ne 'dark' -or $saved.hooks.Stop.Count -ne 2 -or
         $saved.hooks.Stop[0].hooks[0].command -ne 'example')){throw 'Existing Claude settings changed'}

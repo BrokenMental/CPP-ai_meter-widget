@@ -2045,6 +2045,7 @@ void settingsChanged(const wstring& command) {
         syncMemory();layout();deferSave();return;
     }
     if(readPulseOption(command)) {refreshPulse();deferSave();return;}
+    if(command==L"alerts=disconnected") {reportRegistration(false,false);return;}
     if(command==L"alerts=connected") {reportRegistration(true,true);return;}
     if(command==L"sound=on" || command==L"sound=off") {
         if(command==L"sound=on") codexOptions|=AlertSound;

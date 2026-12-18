@@ -12,9 +12,12 @@
 .\bin\AiMeterWidget.exe
 ~~~
 
-빌드 시 파서, 네이티브 조회 일정, 데이터 처리, 레이아웃과 툴팁 테스트를 실행한다. 빌드 후 별도 테스트 창에서 표시 전환, 트레이 복원과 설정 전달을 점검하려면 Windows PowerShell에서 다음 명령을 실행한다. 첫 명령은 네이티브, 둘째는 기존 버전 테스트다. 예제 수치를 사용하며 두 화면의 PNG를 bin\build\previews에 덮어써서 보관한다.
+알림 도우미를 변경할 때 `AlertHelper.cs`의 `AssemblyVersion`을 올린다. 정식 릴리스 사이에는 마지막 자리만 올린다. 배포할 때 `Usage.cs`의 릴리스 비교용 버전도 따로 확인한다. 동일하거나 오래된 버전은 설치된 실행 파일을 교체하지 않는다.
+
+빌드 시 파서, 네이티브 조회 일정, 데이터 처리, 레이아웃과 툴팁 테스트를 실행한다. 아래 세 번째 명령은 `bin\build` 아래 임시 개인 설정에서 도우미 설치, 경로 이전, 충돌 복구와 해제를 검사한다. Codex CLI가 설치된 경우 `-CodexCli`를 추가하면 임시 `CODEX_HOME`에서 명령 신뢰 등록도 검사한다. 빌드 후 별도 테스트 창에서 표시 전환, 트레이 복원과 설정 전달을 점검하려면 Windows PowerShell에서 다음 명령을 실행한다. 첫 명령은 네이티브, 둘째는 기존 버전 테스트다. 예제 수치를 사용하며 두 화면의 PNG를 bin\build\previews에 덮어써서 보관한다.
 
 ~~~powershell
 powershell.exe -NoProfile -STA -File .\test-native.ps1
 powershell.exe -NoProfile -STA -File .\test-widget.ps1
+powershell.exe -NoProfile -STA -File .\test-alerts.ps1
 ~~~

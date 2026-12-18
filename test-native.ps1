@@ -664,8 +664,10 @@ try {
     # Only these two CLI paths are active. Both use disposable personal settings.
     $fixture=(New-Item -ItemType Directory -Path (Join-Path $previewDir ([guid]::NewGuid().ToString('N')))).FullName
     foreach($cli in 'claude','copilot'){[IO.File]::WriteAllText("$fixture\$cli.cmd",'@exit /b 1')}
-    $info=[Diagnostics.ProcessStartInfo]::new((Resolve-Path "$OutDir\AiMeterWidget.Forms.exe").Path,
-        ('--settings '+$p.Id+' '+$handle+' --native --connect-ai "Claude Code" "GitHub Copilot" DeepSeek'))
+    $testScript=Join-Path $PSScriptRoot 'test-alerts.ps1'
+    $info=[Diagnostics.ProcessStartInfo]::new('powershell.exe',
+        ('-NoProfile -STA -File "'+$testScript+'" -OutDir "'+$OutDir+'" -Fixture "'+$fixture+'" -OwnerId '+$p.Id+' -Window '+$handle))
+    $info.CreateNoWindow=$true
     $info.UseShellExecute=$false
     $info.EnvironmentVariables['PATH']=$fixture+';'+$env:PATH
     $info.EnvironmentVariables['CLAUDE_CONFIG_DIR']=$fixture
@@ -709,7 +711,8 @@ try {
         Save-BatchPreview 'batch-consent'
         Invoke-BatchControl 'Decline'
         $copilotFile="$fixture\hooks\ai-meter-widget.json"
-        if((Test-Path "$fixture\settings.json") -or (Test-Path $copilotFile)){throw 'Consent wrote files before approval'}
+        $relay="$fixture\local\hooks\AiMeterWidget.Forms.exe"
+        if((Test-Path $relay) -or (Test-Path "$fixture\settings.json") -or (Test-Path $copilotFile)){throw 'Consent wrote files before approval'}
         Invoke-BatchControl 'ConnectAi'
         $approve=Find-BatchControl 'Approve'
         [IO.File]::WriteAllText("$fixture\settings.json",'{')
@@ -724,7 +727,15 @@ try {
         [void](Find-BatchControl 'ConnectAi' $false)
         Save-BatchPreview 'batch-complete'
         if(!([IO.File]::ReadAllText("$fixture\settings.json") | ConvertFrom-Json).hooks.Stop){throw 'Retry failed'}
-        'Batch consent, cancellation, partial failure and retry passed'
+        if(!(Test-Path $relay)){throw 'Missing fixed relay'}
+        Invoke-BatchControl 'DisconnectAi'
+        Invoke-BatchControl 'Decline'
+        if(!(Test-Path $relay)){throw 'Removal before consent'}
+        Invoke-BatchControl 'DisconnectAi'
+        Invoke-BatchControl 'Approve'
+        [void](Find-BatchControl 'ConnectAi')
+        if((Test-Path $relay) -or (Test-Path $copilotFile)){throw 'Removal failed'}
+        'Batch consent, cancellation, partial failure, retry and removal passed'
     } finally {
         if(!$batch.HasExited){[void]$batch.CloseMainWindow();if(!$batch.WaitForExit(2000)){$batch.Kill()}}
     }
