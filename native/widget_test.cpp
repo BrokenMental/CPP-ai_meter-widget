@@ -806,6 +806,13 @@ int main(int argc,char** argv) {
         0,0,100,100,nullptr,nullptr,nullptr,nullptr);
     assert(win && !clickThrough());
     testMonitorRestore();
+    acceptRelease(L"v3.0.0&url");
+    assert(availableRelease.empty());
+    acceptRelease(L"v3.0.0");
+    auto releaseMenu=widgetMenu();
+    assert(GetMenuState(releaseMenu,ReleasePage,MF_BYCOMMAND)!=UINT(-1) && !updateBalloon);
+    DestroyMenu(releaseMenu);
+    availableRelease.clear();
     for(int i=0;i<6;++i) {
         CodexStatus item;
         item.session=to_wstring(i);

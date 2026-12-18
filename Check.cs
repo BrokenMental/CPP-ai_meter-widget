@@ -8,11 +8,28 @@ class Check {
         return row;
     }
     static void Main(string[] args) {
-        try { Run(args); }
+        try { CheckRelease(); Run(args); }
         catch(Exception e) {
             for(;e!=null;e=e.InnerException) Console.WriteLine(e.GetType().Name+" "+e.Message);
             Environment.ExitCode=1;
         }
+    }
+    static void CheckRelease() {
+        string path=Path.GetTempFileName();
+        DateTime day=DateTime.Today;
+        Func<string,string> response=tag=>"{'tag_name':'"+tag+"','draft':false,'prerelease':false}";
+        Func<string,string> check=json=>Meter.CheckRelease(path,day=day.AddDays(1),()=>json.Replace('\'','"'));
+        Func<string> unexpected=()=>{throw new Exception("repeat fetch");};
+        try {
+            if(check(response("v1.10.0"))!="+v1.10.0" || Meter.CheckRelease(path,day,unexpected)!="v1.10.0")
+                throw new Exception("release cache");
+            foreach(string tag in new[]{"v1.3.1","v1.2.9","v2.0.0-beta","v2.0.0.1","http://example"})
+                if(check(response(tag))!="") throw new Exception("release tag");
+            if(check(response("v2.0.0").Replace("false","true"))!="") throw new Exception("preview");
+            try { Meter.CheckRelease(path,day=day.AddDays(1),()=>{throw new IOException();}); }
+            catch(IOException) {}
+            if(Meter.CheckRelease(path,day,unexpected)!="") throw new Exception("failure cache");
+        } finally { File.Delete(path); }
     }
     static void CheckSnapshots() {
         string root=Path.Combine(Path.GetTempPath(),"MeterTest-"+Guid.NewGuid());

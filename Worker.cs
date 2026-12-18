@@ -19,6 +19,15 @@ static class Worker {
                 System.Security.AccessControl.EventWaitHandleRights.Modify,out changed))
                 using(changed) changed.Set();
         } catch(UnauthorizedAccessException) {} catch(IOException) {}
+        if(args.Length==1 && args[0]=="--check-update") {
+            using(var deadline=new System.Threading.Timer(_=>Environment.Exit(1),null,15000,-1))
+            try {
+                string result=Meter.CheckRelease(Path.Combine(Meter.Home,"release.txt"),DateTime.Today,Meter.LatestRelease);
+                byte[] bytes=Encoding.ASCII.GetBytes(result);
+                using(var output=Console.OpenStandardOutput()) output.Write(bytes,0,bytes.Length);
+            } catch(Exception) { Environment.ExitCode=1; }
+            return;
+        }
         if(args.Length==1 && args[0]=="--alert-registration") {
             bool registered=Meter.Sources.Any(name=>AiLauncher.Status(name)==AiLauncher.Registration.Registered);
             using(var output=Console.OpenStandardOutput()) output.WriteByte(registered?(byte)1:(byte)0);

@@ -21,6 +21,44 @@ class Meter {
     public static readonly string[] Sources = { "Codex", "Antigravity", "Claude Code", "OpenRouter", "DeepSeek", "Custom", "GitHub Copilot" };
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     static Map Parse(string json) { return new JavaScriptSerializer().Deserialize<Map>(json); }
+    // Keep in sync with the stable release tag when packaging.
+    static readonly Version CurrentRelease=new Version(1,3,1);
+    static string Newer(string tag) {
+        Version version;
+        if(tag==null || tag.Length>32 || !tag.StartsWith("v") ||
+           !Version.TryParse(tag.Substring(1),out version) || version.Build<0 ||
+           version.Revision>=0 || tag!="v"+version || version<=CurrentRelease) return "";
+        return tag;
+    }
+    internal static string CheckRelease(string path,DateTime today,Func<string> fetch) {
+        string day=today.ToString("yyyyMMdd",Inv);
+        if(File.Exists(path) && new FileInfo(path).Length<=64) {
+            string cached=File.ReadAllText(path);
+            if(cached.StartsWith(day+" ",StringComparison.Ordinal)) return Newer(cached.Substring(9));
+        }
+        // Record the attempt before connecting, even if the request times out.
+        File.WriteAllText(path,day+" ");
+        Map release=Parse(fetch());
+        if(!false.Equals(release["draft"]) || !false.Equals(release["prerelease"])) return "";
+        string tag=Newer(release["tag_name"] as string);
+        if(tag=="") return "";
+        File.WriteAllText(path,day+" "+tag);
+        return "+"+tag;
+    }
+    internal static string LatestRelease() {
+        ServicePointManager.SecurityProtocol=SecurityProtocolType.SystemDefault;
+        var request=(HttpWebRequest)WebRequest.Create("https://api.github.com/repos/BrokenMental/CPP-ai_meter-widget/releases/latest");
+        request.UserAgent="AI-Meter-Widget";
+        request.AllowAutoRedirect=false;
+        request.Timeout=request.ReadWriteTimeout=8000;
+        using(var response=(HttpWebResponse)request.GetResponse())
+        using(var reader=new StreamReader(response.GetResponseStream(),Encoding.UTF8)) {
+            if(response.StatusCode!=HttpStatusCode.OK) return "{}";
+            var data=new char[262145];
+            int size=reader.ReadBlock(data,0,data.Length);
+            return size<data.Length?new string(data,0,size):"{}";
+        }
+    }
     static double Number(object v) {
         double n;
         if (!double.TryParse(Convert.ToString(v, Inv), NumberStyles.Float, Inv, out n) || double.IsNaN(n) || double.IsInfinity(n))

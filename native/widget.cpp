@@ -30,7 +30,7 @@ HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
 enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover, TaskClock, ResetTimer, CheckNetwork};
-enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView, UsageView, ToggleResets};
+enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView, UsageView, ToggleResets, ReleasePage};
 ResetAlerts resetAlerts;
 bool resetsEnabled=true;
 void syncResets();
@@ -96,7 +96,9 @@ ULONGLONG motionStart=0;
 bool moving=false;
 PauseState schedule;
 // Keep larger output buffers limited to short-lived usage queries.
-Child worker{128*1024},dialog,registration;
+Child worker{128*1024},dialog,registration,update;
+bool updateAttempted=false;
+wstring availableRelease;
 std::array<Source,7> sources={Source(L"Codex"),Source(L"Antigravity"),Source(L"Claude Code"),
                              Source(L"OpenRouter"),Source(L"DeepSeek"),Source(L"Custom"),Source(L"GitHub Copilot")};
 std::array<size_t,7> order={0,1,2,3,4,5,6};
@@ -1876,7 +1878,12 @@ bool checkNetwork() {
     auto connected=network.read();
     // Recheck even with a subscription to recover from lost service events.
     SetTimer(win,CheckNetwork,network.subscribed()?60000:10000,nullptr);
-    return connected && setOnline(*connected,time(nullptr));
+    bool changed=connected && setOnline(*connected,time(nullptr));
+    if(online && !updateAttempted) {
+        updateAttempted=true;
+        update.start(helper,L"--check-update");
+    }
+    return changed;
 }
 void networkChanged() {
     if(!checkNetwork()) return;
@@ -2125,6 +2132,8 @@ HMENU widgetMenu() {
     AppendMenuW(menu,MF_STRING|(resetsEnabled?MF_CHECKED:MF_UNCHECKED),ToggleResets,L"한도 초기화 알림");
     if(schedule.hidden) AppendMenuW(menu,MF_STRING,ShowWidget,L"위젯 표시");
     else AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
+    if(!availableRelease.empty())
+        AppendMenuW(menu,MF_STRING,ReleasePage,(L"새 버전 "+availableRelease+L" 보기").c_str());
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
     return menu;
 }
@@ -2360,24 +2369,41 @@ constexpr UINT checkTerminalFocus=WM_APP+4;
 HWINEVENTHOOK foregroundHook=nullptr,titleHook=nullptr;
 wstring balloonSession;
 ULONGLONG balloonStarted=0;
-bool resetBalloon=false;
+bool resetBalloon=false,updateBalloon=false;
 bool balloonBusy() {
-    return (resetBalloon || !balloonSession.empty()) && GetTickCount64()-balloonStarted<30000;
+    return (updateBalloon || resetBalloon || !balloonSession.empty()) && GetTickCount64()-balloonStarted<30000;
 }
-bool showResetNotice(const wstring& message) {
+bool showNotice(const wchar_t* title,const wstring& message,bool release) {
     QUERY_USER_NOTIFICATION_STATE state;
     if(balloonBusy() || FAILED(SHQueryUserNotificationState(&state)) || state!=QUNS_ACCEPTS_NOTIFICATIONS) return false;
     auto notice=tray;
     notice.uFlags=NIF_INFO|NIF_REALTIME;
     notice.dwInfoFlags=NIIF_INFO|NIIF_RESPECT_QUIET_TIME|NIIF_NOSOUND;
-    wcscpy(notice.szInfoTitle,L"한도 초기화 예정 시각 도달");
+    wcscpy(notice.szInfoTitle,title);
     wcsncpy(notice.szInfo,message.c_str(),std::size(notice.szInfo)-1);
     notice.szInfo[std::size(notice.szInfo)-1]=0;
     if(!Shell_NotifyIconW(NIM_MODIFY,&notice)) return false;
     balloonSession.clear();
-    resetBalloon=true;
+    resetBalloon=!release;
+    updateBalloon=release;
     balloonStarted=GetTickCount64();
     return true;
+}
+bool showResetNotice(const wstring& message) {
+    return showNotice(L"한도 초기화 예정 시각 도달",message,false);
+}
+void acceptRelease(wstring result) {
+    bool fresh=result.find(L"+")==0;
+    if(fresh) result.erase(0,1);
+    if(result.size()<6 || result.size()>32 || result[0]!=L'v' ||
+       result.find_first_not_of(L"0123456789.",1)!=wstring::npos) return;
+    availableRelease=result;
+    if(fresh && !schedule.paused())
+        showNotice(L"AI Meter Widget 새 버전",result+L" 출시 · 클릭하여 GitHub에서 확인",true);
+}
+void openRelease() {
+    if(!availableRelease.empty())
+        ShellExecuteW(win,L"open",L"https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest",nullptr,nullptr,SW_SHOWNORMAL);
 }
 void syncResets() {
     KillTimer(win,ResetTimer);
@@ -2504,6 +2530,7 @@ void updateCodexAlerts(const CodexStatus* alert) {
     auto session=alert->session;
     if(Shell_NotifyIconW(NIM_MODIFY,&notice)) {
         balloonSession=session;
+        updateBalloon=false;
         resetBalloon=false;
         balloonStarted=GetTickCount64();
     }
@@ -2664,6 +2691,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         return TRUE;
     case WM_COMMAND:
+        if(LOWORD(wp)==ReleasePage) {openRelease();return 0;}
         if(LOWORD(wp)>=sessionBase && LOWORD(wp)-sessionBase<menuSessions.size()) {
             selectSession(menuSessions[LOWORD(wp)-sessionBase]);
             return 0;
@@ -2754,6 +2782,10 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case Tray:
         if(lp==WM_LBUTTONUP) restore();
         else if(lp==WM_RBUTTONUP) popup(true);
+        else if(lp==NIN_BALLOONUSERCLICK && updateBalloon) {
+            updateBalloon=false;
+            openRelease();
+        }
         else if(lp==NIN_BALLOONUSERCLICK && resetBalloon) {
             resetBalloon=false;
             UsagePanel::open();
@@ -2764,7 +2796,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             selectSession(session);
         }
         else if(lp==NIN_BALLOONHIDE || lp==NIN_BALLOONTIMEOUT) {
-            balloonSession.clear();resetBalloon=false;
+            balloonSession.clear();resetBalloon=updateBalloon=false;
         }
         return 0;
     case WM_ENDSESSION:
@@ -2877,7 +2909,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     MSG msg{};
     bool running=true;
     while(running) {
-        HANDLE events[6];DWORD count=0;
+        HANDLE events[7];DWORD count=0;
         for(int i=0;i<4;i++) if(watches[i].io.hEvent) {
             events[count++]=watches[i].io.hEvent;
         }
@@ -2886,6 +2918,8 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
             registrationIndex=count;
             events[count++]=registration.process;
         }
+        DWORD updateIndex=MAXDWORD;
+        if(update.process) {updateIndex=count;events[count++]=update.process;}
         DWORD dialogIndex=count;
         if(dialog.process) events[count++]=dialog.process;
         auto result=MsgWaitForMultipleObjectsEx(count,events,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
@@ -2895,7 +2929,11 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
                 if(registration.collect() && registration.bytes.size()==1)
                     reportRegistration(registration.bytes[0]==1,false);
                 registration.close();
-            } else if(result==dialogIndex) readSettings();
+            } else if(result==updateIndex) {
+                if(update.collect()) acceptRelease(decodeUtf8(update.bytes));
+                update.close();
+            }
+            else if(result==dialogIndex) readSettings();
             else onActivity();
         }
         while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
