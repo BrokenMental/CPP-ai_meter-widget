@@ -219,6 +219,7 @@ bool readBytes(const wstring& path,std::optional<std::string>& result) {
 }
 void loadConfig() {
     resetsEnabled=true;
+    longTaskMinutes=10;
     preferredPosition.reset();
     startPassThrough=false;
     configReadable=readBytes(config,savedConfig);
@@ -246,6 +247,8 @@ void loadConfig() {
         if(line==L"passThrough") startPassThrough=true;
         if(line==L"used") used=true;
         if(line==L"resetAlerts=off") resetsEnabled=false;
+        for(auto minutes:longTaskChoices)
+            if(line==L"longTaskMinutes="+to_wstring(minutes)) longTaskMinutes=minutes;
         if(readPulseOption(line) || readMemoryOption(line) || readMemoryLevels(line)) continue;
         if(line.find(L"codexAlerts=")==0) {
             auto value=line.substr(12);
@@ -312,6 +315,7 @@ bool writeConfig() {
     if(savedView==Simple) fputs("simple\r\n",file);
     if(used) fputs("used\r\n",file);
     if(!resetsEnabled) fputs("resetAlerts=off\r\n",file);
+    fprintf(file,"longTaskMinutes=%d\r\n",longTaskMinutes);
     writeOption(memoryKeys[int(memoryScope)]);
     writeOption(memoryPercent?L"memoryUnit=percent":L"memoryUnit=size");
     writeOption(L"memoryLevels="+formatLevels(memoryLevels));
@@ -995,12 +999,14 @@ void paintHeader() {
 }
 wstring taskHint(const CodexStatus* item=featuredTask()) {
     if(!item) return {};
-    return item->displayName()+L" · "+item->project+L" · "+item->shortId()+L" · "+statusName(item->event)+
-        L" · "+item->clockText()+(item->started?L" · 경과 "+item->duration():L"")+(taskList!=TaskList::Closed?
+    auto now=GetTickCount64();
+    return item->displayName()+L" · "+item->project+L" · "+item->shortId()+L" · "+item->state(now)+
+        L" · "+item->clockText()+item->details(now)+(taskList!=TaskList::Closed?
         (item->tab.empty()?L"\n오른쪽 체크를 눌러 확인":L"\n클릭하여 세션으로 이동"):
         unreadCount()>1?L"\n클릭하여 미확인 알림 펼치기":L"\n클릭하여 전체 작업과 Windows 알림 설정 보기");
 }
 COLORREF taskTone(const CodexStatus& item) {
+    if(item.longRunning()) return light?RGB(90,57,180):RGB(198,170,255);
     if(item.event==L"error") return colors().critical;
     if(item.event==L"done") return light?RGB(10,111,82):RGB(114,219,179);
     return item.event==L"input" || item.event==L"approval"?colors().warning:colors().text;
@@ -1091,7 +1097,8 @@ void paintStack(int y,int count,COLORREF face,COLORREF accent) {
     drawPixels(10,y,w,h,pixels);
 }
 void paintTaskRow() {
-    auto item=featuredTask();
+    auto now=GetTickCount64();
+    auto item=featuredTask(now);
     if(!item) return;
     int y=height-footer+5;
     auto count=unreadCount();
@@ -1126,13 +1133,14 @@ void paintTaskRow() {
         return;
     }
     auto name=item->displayName()+L" · "+item->project;
-    wstring state=statusName(item->event);
-    if(item->running() && item->started) state+=L"  "+item->duration();
+    wstring state=item->state(now);
+    auto elapsed=count>1?L"":item->liveTime(now);
+    if(!elapsed.empty()) state+=L"  "+elapsed;
     if(count) {
         label(item->clockText().c_str(),right-35,y,35,28,8,highlight?ink:colors().muted,DT_RIGHT);
         right-=39;
     }
-    int space=item->running() && item->started?(state.size()>11?112:90):item->event==L"error"?84:58;
+    int space=!elapsed.empty()?(elapsed.size()>5?118:99):item->event==L"error"?84:58;
     label(name.c_str(),left,y,right-space-left-4,28,2,ink);
     label(state.c_str(),right-space,y,space,28,8,tone,DT_RIGHT);
     if(!compactMini) label(count>1?L"⌄":L"›",width-33,y,20,27,4,highlight?ink:colors().muted,DT_CENTER);
@@ -1158,7 +1166,8 @@ void paintControls(time_t now) {
 bool taskTicking=false;
 void syncTaskClock() {
     auto task=featuredTask();
-    bool active=win && !schedule.paused() && task && task->running() && task->started;
+    bool active=win && !schedule.paused() && task &&
+        ((task->running() && task->started) || (task->waiting() && unreadCount()==1));
     if(active && !taskTicking) taskTicking=SetTimer(win,TaskClock,1000,nullptr)!=0;
     if(!active && taskTicking) {KillTimer(win,TaskClock);taskTicking=false;}
 }
@@ -2322,10 +2331,10 @@ bool directPending() {
         [](const CodexStatus& item){return item.unread && item.direct();});
 }
 void updateCodexAlerts(const CodexStatus* alert) {
-    syncTaskClock();
-    if(!win || !tray.hWnd) return;
+    if(!win || !tray.hWnd) {syncTaskClock();return;}
     int before=unreadCount();
     checkFocusedSession();
+    syncTaskClock();
     if(alert || before!=unreadCount() || footer!=footerHeight() || taskPage*pageSize>=max(1,unreadCount()))
         syncTaskList(alert && alert->unread);
     if(directPending() && (!tabWatcher.process || tabWatcher.collect())) {
@@ -2512,6 +2521,10 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             for(auto& item:codexStatuses) item.unread=false;
             updateCodexAlerts(nullptr);
             return 0;
+        }
+        if(LOWORD(wp)>=longTaskBase && LOWORD(wp)<longTaskBase+std::size(longTaskChoices)) {
+            longTaskMinutes=longTaskChoices[LOWORD(wp)-longTaskBase];
+            invalidate();save();return 0;
         }
         if(LOWORD(wp)>=optionBase && LOWORD(wp)<optionBase+5) {
             codexOptions^=1<<(LOWORD(wp)-optionBase);

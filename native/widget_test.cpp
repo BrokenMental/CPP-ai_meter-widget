@@ -193,7 +193,45 @@ static void testPendingQueries() {
     assert(deferredAgy.raw.empty() && !source.selected);
 }
 
+static void testTaskTiming() {
+    auto send=[](wstring line,ULONGLONG now) {
+        COPYDATASTRUCT packet{codexStatusMessage,DWORD(line.size()*sizeof(wchar_t)),line.data()};
+        const CodexStatus* alert=nullptr;
+        assert(receiveCodexStatus(packet,alert,now));
+    };
+    assert(longTaskMinutes==10);
+    send(L"submit\tclock\ta\tDemo\t1",1000);
+    send(L"work\tclock\ta\tDemo\t2",61000);
+    send(L"work\tclock\ta\tDemo\t3",120000);
+    assert(codexStatuses.front().liveTime(121000)==L"02:00");
+    send(L"approval\tclock\ta\tDemo\t4",301000);
+    send(L"approval\tclock\ta\tDemo\t5",601000);
+    assert(!codexStatuses.front().longRunning(901000));
+    assert(codexStatuses.front().liveTime(901000)==L"10:00");
+    send(L"input\tclock\ta\tDemo\t6",901000);
+    assert(codexStatuses.front().details(961000)==L" · 대기 01:00 · 실행 05:00 · 전체 16:00");
+    send(L"work\tclock\ta\tDemo\t7",961000);
+    send(L"work\tclock\ta\tDemo\t8",1001000);
+    assert(!codexStatuses.front().longRunning(1260999));
+    assert(codexStatuses.front().longRunning(1261000));
+    assert(codexStatuses.front().liveTime(1261000)==L"10:00");
+    send(L"work\tnew\tb\tOther\t9",1261000);
+    assert(featuredTask(1261000)->session==L"clock");
+    send(L"input\tnew\tb\tOther\t10",1262000);
+    assert(featuredTask(1262000)->event==L"input");
+    send(L"done\tclock\ta\tDemo\t11",1263000);
+    assert(!codexStatuses.front().longRunning(9000000));
+    assert(codexStatuses.front().details(9000000)==L" · 실행 10:02 · 전체 21:02");
+    send(L"submit\tclock\tc\tDemo\t12",1300000);
+    assert(codexStatuses.front().liveTime(1301000)==L"00:01");
+    send(L"approval\tunknown\tz\tDemo\t13",1302000);
+    assert(codexStatuses.front().details(1304000)==L" · 대기 00:02");
+    codexStatuses.clear();
+    puts("Active time, wait transitions, long task priority and completion passed");
+}
+
 static void testCodexStatuses() {
+    testTaskTiming();
     auto send=[](wstring line) {
         COPYDATASTRUCT data{codexStatusMessage,DWORD(line.size()*sizeof(wchar_t)),line.data()};
         return proc(nullptr,WM_COPYDATA,0,LPARAM(&data))!=0;
@@ -259,7 +297,10 @@ static void testCodexStatuses() {
     auto menu=CreatePopupMenu();
     appendCodexStatuses(menu);
     auto submenu=GetSubMenu(menu,0);
-    assert(submenu && GetMenuItemCount(submenu)==4 && unreadCount()==1);
+    assert(submenu && GetMenuItemCount(submenu)==5 && unreadCount()==1);
+    auto durations=GetSubMenu(submenu,4);
+    assert(durations && GetMenuItemCount(durations)==4);
+    assert(GetMenuState(durations,longTaskBase+1,MF_BYCOMMAND)&MF_CHECKED);
     wchar_t row[128]{};
     assert(GetMenuStringW(submenu,0,row,128,MF_BYPOSITION));
     assert(wstring(row).find(L"Codex · ● Alpha && Beta · ession-a · 답변 완료 · --:-- · ")==0);
@@ -366,9 +407,13 @@ static void testMonitorRestore() {
     assert(GetWindowRect(win,&r) && r.left!=missing);
     assert(resetsEnabled);
     resetsEnabled=false;
+    longTaskMinutes=30;
     assert(writeConfig());
     resetsEnabled=true;
+    longTaskMinutes=10;
     loadConfig();
+    assert(longTaskMinutes==30);
+    longTaskMinutes=10;
     assert(!resetsEnabled);
     resetsEnabled=true;
     assert(preferredPosition && preferredPosition->x==missing && preferredPosition->y==32);
@@ -1268,6 +1313,22 @@ int main() {
     memoryScope=MemoryScope::Widget;
     codexStatuses.clear();
     codexStatuses.push_back({L"soak",L"t",L"Demo",L"work",1,false,L"",100,100});
+    auto& active=codexStatuses.front();
+    active.started=active.received=GetTickCount64();
+    active.priorRun=600000;
+    assert(testing);
+    for(UINT i=0;i<std::size(longTaskChoices);++i) {
+        proc(win,WM_COMMAND,longTaskBase+i,0);
+        assert(longTaskMinutes==longTaskChoices[i] && active.longRunning()==(i<2));
+    }
+    proc(win,WM_COMMAND,longTaskBase+1,0);
+    assert(taskHint().find(L"장시간 실행")!=wstring::npos);
+    auto tasks=taskMenu();
+    wchar_t caption[180]{};
+    assert(GetMenuStringW(tasks,0,caption,180,MF_BYPOSITION) && wstring(caption).find(L"장시간 실행")!=wstring::npos);
+    DestroyMenu(tasks);
+    layout();buffer.init(dc);paintAll();
+    assert(taskTone(active)!=colors().text && taskTone(active)!=colors().warning);
     syncTaskClock();
     assert(taskTicking);
     for(int i=0;i<100;i++) {

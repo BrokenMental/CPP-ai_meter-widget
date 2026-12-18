@@ -1,6 +1,10 @@
 #pragma once
 
 namespace {
+constexpr UINT longTaskBase=120;
+constexpr int longTaskChoices[]={5,10,30,60};
+int longTaskMinutes=10;
+const wchar_t* statusName(const std::wstring& event);
 struct CodexStatus {
     std::wstring session,turn,project,event;
     unsigned long long stamp=0;
@@ -8,15 +12,42 @@ struct CodexStatus {
     std::wstring tab;
     ULONGLONG received=0;
     ULONGLONG started=0;
+    ULONGLONG priorRun=0;
     bool running() const {return event==L"submit" || event==L"work";}
-    std::wstring duration(ULONGLONG now=GetTickCount64()) const {
-        if(!started) return {};
-        auto end=running()?now:received;
-        auto seconds=end>started?(end-started)/1000:0;
+    bool waiting() const {return event==L"approval" || event==L"input";}
+    ULONGLONG runTime(ULONGLONG now) const {
+        return priorRun+(running() && started && now>received?now-received:0);
+    }
+    bool longRunning(ULONGLONG now=GetTickCount64()) const {
+        return running() && started && runTime(now)>=longTaskMinutes*60000ULL;
+    }
+    const wchar_t* state(ULONGLONG now=GetTickCount64()) const {
+        return longRunning(now)?L"장시간 실행":statusName(event);
+    }
+    static std::wstring formatTime(ULONGLONG ms) {
+        auto seconds=ms/1000;
         wchar_t value[40];
         if(seconds>=3600) swprintf(value,40,L"%llu:%02llu:%02llu",seconds/3600,seconds/60%60,seconds%60);
         else swprintf(value,40,L"%02llu:%02llu",seconds/60,seconds%60);
         return value;
+    }
+    std::wstring duration(ULONGLONG now=GetTickCount64()) const {
+        if(!started) return {};
+        auto end=running() || waiting()?now:received;
+        return formatTime(end>started?end-started:0);
+    }
+    std::wstring liveTime(ULONGLONG now) const {
+        if(waiting()) return formatTime(now>received?now-received:0);
+        return running() && started?formatTime(runTime(now)):L"";
+    }
+    std::wstring details(ULONGLONG now) const {
+        std::wstring result;
+        if(waiting()) result=L" · 대기 "+liveTime(now);
+        if(started) {
+            result+=L" · 실행 "+formatTime(runTime(now));
+            if(!running() || now-started!=runTime(now)) result+=L" · 전체 "+duration(now);
+        }
+        return result;
     }
     std::wstring clockText() const {
         // Worker.cs sends UTC FILETIME ticks, not Unix seconds.
@@ -85,7 +116,7 @@ int unreadCount() {
         [](const CodexStatus& item){return item.unread;}));
 }
 
-bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
+bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert,ULONGLONG received=GetTickCount64()) {
     alert=nullptr;
     if(data.dwData!=codexStatusMessage || !data.lpData || !data.cbData ||
        data.cbData%sizeof(wchar_t) || data.cbData>codexStatusLimit*sizeof(wchar_t)) return false;
@@ -125,8 +156,8 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
     auto stamp=std::wcstoull(stampText.c_str(),nullptr,10);
     auto prior=std::find_if(codexStatuses.begin(),codexStatuses.end(),
         [&](const CodexStatus& status){return status.session==fields[1];});
-    auto received=GetTickCount64();
     auto started=(event==L"submit" || event==L"work")?received:0;
+    ULONGLONG priorRun=0;
     bool repeated=false,unread=alertKind(event)!=0;
     if(tab.size()==33 && tab[0]==L'f') {tab[0]=L'u';unread=false;}
     if(prior!=codexStatuses.end()) {
@@ -140,25 +171,31 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert) {
         if(tab.empty() && event!=L"submit" && event!=L"end") tab=prior->tab;
         if(turn.empty()) turn=prior->turn;
         repeated=prior->turn==turn && prior->event==event;
-        if(prior->started && (event!=L"submit" || repeated)) started=prior->started;
+        if(prior->started && (event!=L"submit" || repeated)) {
+            started=prior->started;
+            // Duplicate hooks keep the original transition time. Count each
+            // completed running interval once, excluding approval/input waits.
+            priorRun=repeated?prior->priorRun:prior->runTime(received);
+        }
         if(repeated) {unread=prior->unread;received=prior->received;}
         codexStatuses.erase(prior);
     }
     auto place=std::find_if(codexStatuses.begin(),codexStatuses.end(),
         [stamp](const CodexStatus& status){return stamp>status.stamp;});
     if(place==codexStatuses.end() && codexStatuses.size()>=64) return false;
-    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),std::move(event),stamp,unread,std::move(tab),received,started});
+    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),std::move(event),stamp,unread,std::move(tab),received,started,priorRun});
     if(codexStatuses.size()>64) codexStatuses.pop_back();
     if(!repeated && (codexOptions&alertKind(inserted->event))) alert=&*inserted;
     return true;
 }
 
 // Events are ordered by timestamp. Keep an unread task visible over newer background work.
-const CodexStatus* featuredTask() {
+const CodexStatus* featuredTask(ULONGLONG now=GetTickCount64()) {
     const CodexStatus* working=nullptr;
     for(const auto& status:codexStatuses) {
         if(status.unread) return &status;
-        if(!working && (status.event==L"submit" || status.event==L"work")) working=&status;
+        if(!status.running()) continue;
+        if(!working || (status.longRunning(now) && status.runTime(now)>working->runTime(now))) working=&status;
     }
     return working;
 }
@@ -167,12 +204,12 @@ HMENU taskMenu() {
     menuSessions.clear();
     auto sessions=CreatePopupMenu();
     if(!sessions) return nullptr;
+    auto now=GetTickCount64();
     for(const auto& status:codexStatuses) {
         if(status.event==L"end") continue;
         std::wstring row=status.unread?L"● ":L"";
         for(auto c:status.project) {row+=c;if(c==L'&') row+=c;}
-        row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+statusName(status.event)+L" · "+status.clockText();
-        if(status.started) row+=L" · "+status.duration();
+        row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+status.state(now)+L" · "+status.clockText()+status.details(now);
         AppendMenuW(sessions,MF_STRING|(status.tab.empty()?MF_GRAYED:0),sessionBase+menuSessions.size(),row.c_str());
         menuSessions.push_back(status.session);
     }
@@ -188,6 +225,16 @@ HMENU taskMenu() {
         for(int i=0;i<5;i++)
             AppendMenuW(options,MF_STRING|((codexOptions&(1<<i))?MF_CHECKED:0),optionBase+i,labels[i]);
         if(!AppendMenuW(sessions,MF_POPUP,UINT_PTR(options),L"Windows 알림")) DestroyMenu(options);
+    }
+    auto durations=CreatePopupMenu();
+    if(durations) {
+        for(UINT i=0;i<std::size(longTaskChoices);++i) {
+            int minutes=longTaskChoices[i];
+            AppendMenuW(durations,MF_STRING|(minutes==longTaskMinutes?MF_CHECKED:0),
+                longTaskBase+i,(std::to_wstring(minutes)+L"분").c_str());
+        }
+        auto title=L"장시간 실행 기준 · "+std::to_wstring(longTaskMinutes)+L"분";
+        if(!AppendMenuW(sessions,MF_POPUP,UINT_PTR(durations),title.c_str())) DestroyMenu(durations);
     }
     return sessions;
 }
