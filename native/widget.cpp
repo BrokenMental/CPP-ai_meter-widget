@@ -27,7 +27,7 @@ HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
 enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover, TaskClock};
-enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView};
+enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView, UsageView};
 struct Palette {
     COLORREF background,card,muted,text,strong,accent,warning,critical,rail,button,group,error;
 };
@@ -1318,6 +1318,7 @@ void syncMemory() {
     }
 }
 #include "memory_window.h"
+#include "usage_window.h"
 void paintContents() {
     lines.clear();hits.clear();
     box(0,0,width,height,compactMini?colors().card:colors().background);
@@ -1782,6 +1783,7 @@ void settingsChanged(const wstring& command) {
     }
     if(command==L"theme=light" || command==L"theme=dark" || command==L"theme=system") {
         applyTheme(command==L"theme=system"?Theme::System:command==L"theme=light"?Theme::Light:Theme::Dark);
+        if(UsagePanel::window) InvalidateRect(UsagePanel::window,nullptr,FALSE);
         invalidate();deferSave();return;
     }
     if(command.find(L"transparency=")==0) {
@@ -1872,6 +1874,7 @@ void readWorker() {
                     source.dataTime=source.queried=parsingAgyFrom;
                     source.dataMillis=0;
                 }
+                UsagePanel::record(source,now);
                 if((current==3 || current==4 || current==6) && hadData && changed && source.error.empty()) {
                     plans[current].activity(now);
                     followActivity(current);
@@ -1967,6 +1970,7 @@ HMENU widgetMenu() {
     AppendMenuW(menu,MF_STRING,ConnectAi,L"AI 작업 알림 연결");
     appendCodexStatuses(menu);
     AppendMenuW(menu,MF_STRING,MemoryView,L"메모리");
+    AppendMenuW(menu,MF_STRING,UsageView,L"사용량 통계");
     if(schedule.hidden) AppendMenuW(menu,MF_STRING,ShowWidget,L"위젯 표시");
     else AppendMenuW(menu,MF_STRING,Hide,L"트레이로 숨기기");
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
@@ -2475,6 +2479,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         switch(LOWORD(wp)) {
         case Settings:openSettings();break;
         case MemoryView:openMemoryWindow();break;
+        case UsageView:UsagePanel::open();break;
         case ConnectAi:openSettings(true);break;
         case Refresh:beginPoll();break;
         case Hide:hide();break;
@@ -2547,6 +2552,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         return 0;
     case WM_DESTROY:
         if(memoryWindow) DestroyWindow(memoryWindow);
+        if(UsagePanel::window) DestroyWindow(UsagePanel::window);
         watchTerminalFocus(false);
         flushSave();
         WTSUnRegisterSessionNotification(hwnd);
@@ -2600,6 +2606,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     auto dc=GetDC(nullptr);dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(nullptr,dc);
     load();
     if(testing) {sample();widgetPulse=trayPulse=untilRead;}
+    UsagePanel::initialize();
     for(auto& plan:plans) plan.lastActivity=time(nullptr);
     makeFonts();
     WNDCLASSEXW cls{};

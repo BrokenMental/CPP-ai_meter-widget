@@ -470,6 +470,37 @@ static void testMemoryLevels() {
     assert(memoryLevel()==0);
 }
 
+static void testUsageHistory(const wstring& file) {
+    using namespace UsagePanel;
+    History data;
+    time_t now=1781500000;
+    int hour=hourAt(now);
+    Source s(L"Codex");
+    s.accept(L"time\t1781500000\nrow\t\t주간\t75\t0\t0\t\n",now);
+    assert(data.collect(s,now) && !data.collect(s,now));
+    s.accept(L"error\t연결 확인",now);
+    assert(!data.collect(s,now));
+    Source money(L"Demo");
+    money.dataTime=now;
+    money.rows={{L"",L"월 사용",L"1,234.5 credits"},{L"",L"잔액",L"$-2.5"},
+                {L"",L"잔액",L"20 CNY"},{L"",L"기타",L"NaN USD"}};
+    assert(data.collect(money,now) && data.units.size()==4);
+    assert(data.saveTo(file));
+    History loaded;
+    assert(loaded.loadFrom(file,now));
+    assert(loaded.units.at(L"credits").begin()->second.at(hour).value==1234.5);
+    assert(loaded.units.at(L"USD").begin()->second.at(hour).value==-2.5);
+    auto& points=loaded.units.at(L"%").at(L"Codex · 주간");
+    assert(points.at(hour).value==25);
+    points[hour-24]={now-86400,75};
+    points[hour-168]={now-604800,40};
+    assert(!summarize(points,0,hour)[22].count && summarize(points,0,hour)[23].value==25);
+    assert(summarize(points,1,hour)[5].value==75 && summarize(points,2,hour)[2].value==40);
+    assert(std::abs(summarize(points,3,hour)[hour%24].value-140./3)<1e-8);
+    assert(loaded.prune(hour/24+28) && loaded.units.empty());
+    assert(DeleteFileW(file.c_str()));
+    puts("Usage history, persistence, units and four time ranges passed");
+}
 int main() {
     testMemoryLevels();
     testMemoryCache();
@@ -594,14 +625,15 @@ int main() {
         assert(GetMenuItemID(menu,1)==TogglePassThrough);
         auto state=GetMenuState(menu,TogglePassThrough,MF_BYCOMMAND);
         assert(state!=UINT(-1) && bool(state&MF_CHECKED)==enabled);
-        assert(GetMenuItemCount(menu)==9);
+        assert(GetMenuItemCount(menu)==10);
         assert(GetMenuState(menu,2,MF_BYPOSITION)&MF_SEPARATOR);
         assert(GetMenuItemID(menu,3)==Refresh);
         assert(GetMenuItemID(menu,4)==ConnectAi);
         assert(GetSubMenu(menu,5));
         assert(GetMenuItemID(menu,6)==MemoryView);
-        assert(GetMenuItemID(menu,7)==(schedule.hidden?ShowWidget:Hide));
-        assert(GetMenuItemID(menu,8)==Exit);
+        assert(GetMenuItemID(menu,7)==UsageView);
+        assert(GetMenuItemID(menu,8)==(schedule.hidden?ShowWidget:Hide));
+        assert(GetMenuItemID(menu,9)==Exit);
         DestroyMenu(menu);
         proc(win,WM_COMMAND,TogglePassThrough,0);
         assert(clickThrough()!=enabled);
@@ -632,6 +664,7 @@ int main() {
     assert(win);
     wchar_t dir[MAX_PATH],path[MAX_PATH];
     assert(GetTempPathW(MAX_PATH,dir) && GetTempFileNameW(dir,L"amw",0,path));
+    testUsageHistory(wstring(path)+L".tsv");
     config=path;
     loadConfig();
     assert(!startPassThrough);

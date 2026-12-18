@@ -85,7 +85,7 @@ function Save-MeterPreview([string]$Name) {
     $graphics=[Drawing.Graphics]::FromImage($image)
     $dc=$graphics.GetHdc()
     try {
-        $flags=if($Name -in 'memory-widget','memory-all','memory-codex'){1}else{3}
+        $flags=if($Name -like 'usage-*' -or $Name -in 'memory-widget','memory-all','memory-codex'){1}else{3}
         if(![MeterWindow]::PrintWindow($handle,$dc,$flags)){throw 'PrintWindow failed'}
     }
     finally {$graphics.ReleaseHdc($dc);$graphics.Dispose()}
@@ -162,6 +162,24 @@ try {
         }
         'Codex and Claude local Stop fixtures passed'
     }
+    Send-MeterEvent 0x111 10
+    $panel=[MeterWindow]::ByClass('AiMeterUsagePreview',[IntPtr]::Zero)
+    if(!$panel.ToInt64()){throw 'Usage window missing'}
+    & {
+        $handle=$panel
+        $factor=(Save-MeterPreview 'usage-hours')/640
+        foreach($span in 'days','weeks','pattern'){
+            Send-MeterEvent 0x100 39
+            Save-MeterPreview "usage-$span" | Out-Null
+        }
+        Send-MeterEvent 0x201 1 ([int](68*$factor)*65536+[int](80*$factor))
+        Save-MeterPreview 'usage-balance' | Out-Null
+        Send-MeterEvent 0x100 27
+    }
+    if([MeterWindow]::IsWindowVisible($panel)){throw 'Usage window still open'}
+    $hashes=foreach($name in 'hours','days','weeks','pattern','balance'){(Get-FileHash "$previewDir\usage-$name.png").Hash}
+    if(($hashes | Sort-Object -Unique).Count -ne 5){throw 'Usage plots did not change'}
+    'Usage periods and unit selection passed'
     Send-MeterEvent 0x111 9
     $panel=[MeterWindow]::ByClass('AiMeterMemoryPreview',[IntPtr]::Zero)
     if($panel -eq [IntPtr]::Zero){throw 'Memory window missing'}
@@ -308,7 +326,8 @@ try {
     $menu=[System.Windows.Automation.AutomationElement]::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,$menuCondition)
     if(!$menu){throw 'Widget menu unavailable'}
     $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
-    $widgetCommands=0..8 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    $widgetCommands=0..9 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    if($widgetCommands[7] -ne 10){throw 'Usage menu missing'}
     if($widgetCommands[6] -ne 9){throw 'Memory menu missing'}
     if($widgetCommands[1] -ne 5 -or $widgetCommands[3] -ne 2){throw 'Widget pass-through or refresh missing'}
     Send-MeterEvent 0x1F
@@ -503,7 +522,7 @@ try {
     if(!$menu){throw 'Tray menu unavailable while settings open'}
     $items=[MeterWindow]::SendMessage([IntPtr]$menu.Current.NativeWindowHandle,0x1E1,[IntPtr]::Zero,[IntPtr]::Zero)
     if([MeterWindow]::GetMenuState($items,5,0) -band 8){throw 'Tray checkmark out of sync'}
-    $trayCommands=0..8 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
+    $trayCommands=0..9 | ForEach-Object {[MeterWindow]::GetMenuItemID($items,$_)}
     if(($trayCommands -join ',') -ne ($widgetCommands -join ',')){throw 'Widget and tray menus differ'}
     # Dispatch the menu's actual command without moving the user's pointer.
     $command=[MeterWindow]::GetMenuItemID($items,1)
