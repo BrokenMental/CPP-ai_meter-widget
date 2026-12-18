@@ -204,6 +204,21 @@ try {
     }
     Start-Sleep -Milliseconds 150
     $full=Save-MeterPreview 'native-full'
+    Send-MeterEvent 0x8006 0
+    foreach($view in 'full','mini','simple'){
+        Start-Sleep -Milliseconds 200
+        Save-MeterPreview "offline-$view" | Out-Null
+        Send-MeterEvent 0x100 77
+    }
+    Send-MeterEvent 0x111 5
+    Start-Sleep -Milliseconds 250
+    Save-MeterPreview 'offline-pass' | Out-Null
+    Send-MeterEvent 0x111 5
+    Send-MeterEvent 0x8006 1
+    Start-Sleep -Milliseconds 250
+    if((Save-MeterPreview 'network-restored') -ne $full){throw 'View not restored after offline preview'}
+    if((Get-FileHash "$previewDir\offline-full.png").Hash -eq (Get-FileHash "$previewDir\network-restored.png").Hash){throw 'Offline display missing'}
+    'Offline and restored UI previews passed'
     if($LocalHooks) {
         $worker=[Reflection.Assembly]::LoadFile((Resolve-Path "$OutDir\AiMeterWidget.Forms.exe").Path).GetType('Worker')
         $flags=[Reflection.BindingFlags]'Static,NonPublic'
@@ -503,6 +518,17 @@ try {
     & { $handle=[IntPtr]$window.Current.NativeWindowHandle; Save-MeterPreview 'memory-colors' | Out-Null }
     $valuePattern=[System.Windows.Automation.ValuePattern]::Pattern
     $invokePattern=[System.Windows.Automation.InvokePattern]::Pattern
+    function Invoke-MeterLevelApply {
+        for($i=0;$i -lt 40;$i++){
+            $button=Get-LevelControl LevelApply
+            if($button.Current.IsEnabled){
+                $button.GetCurrentPattern($invokePattern).Invoke()
+                return
+            }
+            Start-Sleep -Milliseconds 50
+        }
+        throw 'Memory threshold apply remained disabled after valid input'
+    }
     $first=(Get-LevelControl WidgetYellow).GetCurrentPattern($valuePattern)
     if($first.Current.Value -ne '50'){throw 'Unexpected widget threshold'}
     $first.SetValue('100')
@@ -512,7 +538,7 @@ try {
     $last.SetValue('101')
     if((Get-LevelControl LevelApply).Current.IsEnabled){throw 'Invalid PC percentage accepted'}
     $last.SetValue('95')
-    (Get-LevelControl LevelApply).GetCurrentPattern($invokePattern).Invoke()
+    Invoke-MeterLevelApply
     Start-Sleep -Milliseconds 300
     $levelPanel.Collapse()
     $withMemory=Get-MeterHeight
@@ -549,7 +575,7 @@ try {
     Start-Sleep -Milliseconds 200
     if($first.Current.Value -ne '50' -or $last.Current.Value -ne '90'){throw 'Threshold reset failed'}
     if(!(Get-LevelControl Delay0).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected){throw 'Delay reset failed'}
-    (Get-LevelControl LevelApply).GetCurrentPattern($invokePattern).Invoke()
+    Invoke-MeterLevelApply
     Start-Sleep -Milliseconds 200
     $levelPanel.Collapse()
     'Memory threshold validation, apply, reopen and reset passed'

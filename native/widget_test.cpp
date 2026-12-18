@@ -147,6 +147,80 @@ static void testFileNotifications(const wstring& root) {
     assert(RemoveDirectoryW(dir.c_str()) && RemoveDirectoryW(root.c_str()));
 }
 
+static void testConnectivity() {
+    assert(!internetAccess(NLM_CONNECTIVITY_DISCONNECTED));
+    assert(!internetAccess(NLM_CONNECTIVITY_IPV4_LOCALNETWORK));
+    assert(internetAccess(NLM_CONNECTIVITY_IPV4_INTERNET) && internetAccess(NLM_CONNECTIVITY_IPV6_INTERNET));
+    assert(testing && online && current<0 && !pending);
+    auto originalSources=sources;
+    auto originalPlans=plans;
+    auto originalHelper=helper;
+    auto originalQuery=lastQuery;
+    auto originalDeadline=refreshReady;
+    auto now=time(nullptr);
+    helper=modulePath(); // This test executable returns fixtures for --read.
+    for(size_t i=0;i<sources.size();++i) {
+        sources[i].selected=true;
+        plans[i]={};plans[i].lastActivity=now;
+    }
+    auto& remote=sources[3];
+    remote.rows={{L"",L"balance",L"$5"}};
+    remote.error.clear();remote.queried=now-100;
+    current=3;localRead=discard=false;
+    worker.process=CreateEventW(nullptr,TRUE,TRUE,nullptr);
+    assert(worker.process);
+    worker.bytes="error\tmock failure";
+    pending=0x7f;
+    manualUntil=GetTickCount64()+60000;
+    assert(setOnline(false,now) && discard && pending==fileProviders);
+    assert(!setOnline(false,now) && reconnectMask==(0x7f^fileProviders));
+    assert(!requested(3,now) && !requested(1,now) && !requested(0,now));
+    assert(wstring(queryState(3,now))==L"오프라인" && refreshHint(now).find(L"오프라인")!=wstring::npos);
+    readWorker();
+    assert(current==2 && remote.rows[0].amount==L"$5" && remote.error.empty() && remote.queried==now-100);
+    auto finish=[]() {
+        assert(worker.process && WaitForSingleObject(worker.process,5000)==WAIT_OBJECT_0);
+        readWorker();
+    };
+    finish();
+    assert(current==5 && sources[2].rows[0].left==71);
+    finish();
+    assert(current<0 && !pending && sources[5].rows[0].left==82);
+    refreshReady=0;
+    assert(canRefresh() && refreshStatus().find(L"로컬")!=wstring::npos);
+    sources[2].selected=sources[5].selected=false;
+    assert(!canRefresh() && upcoming(now)<0);
+    // A rejected local Codex snapshot must not fall through to an external CLI.
+    plans[0].lastDirect=now;
+    sources[0].error.clear();
+    sources[0].rows={{L"",L"주간",L"",47}};
+    pending=1;
+    nextSource();
+    assert(current==0 && localRead);
+    finish();
+    assert(current<0 && !pending && !plans[0].lastDirect && sources[0].rows[0].left==47);
+    settingsChanged(L"-Antigravity");
+    assert(!(reconnectMask&2));
+    for(auto& plan:plans) plan.finish(now,true);
+    schedule.locked=true;
+    assert(setOnline(true,now) && pending==(1u|8u|16u|64u));
+    nextSource();
+    assert(current<0 && !worker.process && pending==reconnectMask);
+    schedule.locked=false;
+    nextSource();
+    for(int i:{0,3,4,6}) {
+        assert(current==i && !localRead && !setOnline(true,now));
+        finish();
+        assert(sources[i].error.empty() && sources[i].rows[0].left==63);
+    }
+    assert(!pending && !reconnectMask && current<0 && !worker.process);
+    for(auto& plan:plans) plan.lastActivity=now-idleSeconds;
+    assert(setOnline(false,now) && setOnline(true,now) && !pending);
+    sources=originalSources;plans=originalPlans;helper=originalHelper;
+    lastQuery=originalQuery;refreshReady=originalDeadline;
+    puts("Offline local reads, in-flight discard, snapshot fallback, locked and duplicate reconnect passed");
+}
+
 static void testPendingQueries() {
     auto& plan=plans[1];
     auto& source=sources[1];
@@ -639,7 +713,17 @@ static void testNodeProcesses(char** ids) {
     puts("Node process classification and working sets passed (two scans, four fixtures)");
 }
 int main(int argc,char** argv) {
+    if(argc==3 && !strcmp(argv[1],"--read")) {
+        if(!strcmp(argv[2],"snapshot")) {puts("error\tno new snapshot");return 0;}
+        int left=!strcmp(argv[2],"Claude Code")?71:!strcmp(argv[2],"Custom")?82:63;
+        printf("time\t%lld\nrow\t\tmock\t%d\t0\t0\t\n",(long long)time(nullptr),left);
+        return 0;
+    }
     if(argc==6 && !strcmp(argv[1],"--node-fixtures")) {testNodeProcesses(argv+2);return 0;}
+    network.start(nullptr);
+    auto connected=network.read();
+    printf("Windows connectivity read available=%d subscribed=%d\n",int(connected.has_value()),int(network.subscribed()));
+    network.stop();
     testNodeEntries();
     testResetAlerts();
     testMemoryLevels();
@@ -1262,6 +1346,7 @@ int main(int argc,char** argv) {
     }
     current=-1;pending=0;single=false;browsing=noSource;
     testPendingQueries();
+    testConnectivity();
     testing=false;
     for(auto& source:sources) source.selected=false;
     assert(!canRefresh() && refreshStatus().empty());

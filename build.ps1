@@ -23,7 +23,7 @@ if ($LASTEXITCODE) {throw "Native tests failed"}
 $windres=Join-Path (Split-Path $compiler) 'x86_64-w64-mingw32-windres.exe'
 & $windres -i native/widget.rc -O coff -o "$buildDir\widget.res.o"
 if ($LASTEXITCODE) {throw "Icon resource build failed"}
-$libs = @('-lcomctl32','-lwtsapi32','-lgdi32','-lshell32','-luser32','-lwinmm')
+$libs = @('-lcomctl32','-lwtsapi32','-lgdi32','-lshell32','-luser32','-lwinmm','-lole32','-luuid')
 & $compiler @flags -DUNICODE native/widget_test.cpp "$buildDir\widget.res.o" -o "$buildDir\WidgetTest.exe" @libs
 if ($LASTEXITCODE) {throw "Widget test build failed"}
 & "$buildDir\WidgetTest.exe"

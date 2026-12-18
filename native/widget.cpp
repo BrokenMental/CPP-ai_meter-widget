@@ -21,13 +21,14 @@
 #include "activity.h"
 #include "codex_status.h"
 #include "memory.h"
+#include "connectivity.h"
 
 namespace {
 constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3,ConnectRequested=WM_APP+4,SoundChanged=WM_APP+5;
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
-enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover, TaskClock, ResetTimer};
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover, TaskClock, ResetTimer, CheckNetwork};
 enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView, UsageView, ToggleResets};
 ResetAlerts resetAlerts;
 bool resetsEnabled=true;
@@ -146,18 +147,32 @@ bool localRead=false;
 ULONGLONG manualUntil=0;
 time_t lastQuery=0;
 UINT pending=0;
+constexpr unsigned fileProviders=(1u<<2)|(1u<<5);
+bool online=true;
+unsigned reconnectMask=0;
+bool external(size_t i) {return !(fileProviders&(1u<<i));}
+bool localSelected() {return sources[2].selected || sources[5].selected;}
+bool canUseSnapshot(time_t now) {
+    auto& plan=plans[0];
+    return plan.lastActivity>=plan.lastAttempt && now-plan.lastActivity<=180 &&
+           plan.lastDirect && now<plan.lastDirect+900 && !sources[0].rows.empty() && sources[0].error.empty();
+}
+bool pollAllowed(size_t i,time_t now) {
+    return online || !external(i) || (i==0 && canUseSnapshot(now));
+}
 HMENU activeMenu=nullptr;
 ULONGLONG refreshReady=0;
 void queryFinished() {refreshReady=GetTickCount64()+5000;}
 int waitSeconds(ULONGLONG now) {
     return now>=refreshReady?0:int((refreshReady-now+999)/1000);
 }
-bool canRefresh() {return !schedule.paused() && visibleSource()!=noSource && current<0 && !pending && !waitSeconds(GetTickCount64());}
+bool canRefresh() {return (online || localSelected()) && !schedule.paused() && visibleSource()!=noSource && current<0 && !pending && !waitSeconds(GetTickCount64());}
 wstring refreshStatus() {
     if(visibleSource()==noSource) return L"";
     if(current>=0 || pending) return L"조회 중…";
+    if(!online && !localSelected()) return L"오프라인 · 연결되면 자동 갱신";
     int seconds=waitSeconds(GetTickCount64());
-    return seconds?to_wstring(seconds)+L"초 후 새로고침 가능":L"새로 고침";
+    return seconds?to_wstring(seconds)+L"초 후 새로고침 가능":online?L"새로 고침":L"오프라인 · 로컬 파일만 새로 고침";
 }
 void syncRefresh();
 bool discard=false,readingAgy=false;
@@ -184,7 +199,8 @@ struct DeferredAgy {
 time_t parsingAgyFrom=0;
 bool manualActive() {return GetTickCount64()<manualUntil;}
 bool requested(size_t i,time_t now) {
-    return plans[i].due(now) || manualActive() || (i==1 && deferredAgy.fresh());
+    if(i==1 && deferredAgy.fresh()) return true;
+    return pollAllowed(i,now) && (plans[i].due(now) || manualActive() || (online && (reconnectMask&(1u<<i))));
 }
 wstring modulePath() {
     wchar_t path[32768];
@@ -571,12 +587,13 @@ bool trackBusy() {
 int upcoming(time_t now) {
     int best=-1;
     for(size_t i=0;i<sources.size();i++) {
-        if(!shown(i) || !plans[i].scheduled(now)) continue;
+        if(!shown(i) || !pollAllowed(i,now) || !plans[i].scheduled(now)) continue;
         if(best<0 || plans[i].next<plans[best].next) best=int(i);
     }
     return best;
 }
 const wchar_t* queryState(size_t i,time_t now) {
+    if(!online && external(i)) return L"오프라인";
     if(current==int(i)) return L"조회 중";
     if(((pending&(1u<<i)) && requested(i,now)) || (current>=0 && plans[i].due(now))) return L"조회 대기 중";
     return nullptr;
@@ -742,7 +759,9 @@ void paintSimple() {
             auto pos=std::find(periods.begin(),periods.end(),std::wstring_view(caption));
             nextPeriod=pos==periods.end() || pos+1==periods.end()?periods.front():*(pos+1);
         }
-        if(!source.error.empty()) {
+        if(!online && external(item.provider)) {
+            caption=L"오프라인";
+        } else if(!source.error.empty()) {
             detail+=L"\n"+source.error;
             if(nextPeriod.empty()) caption=source.rows.empty()?L"조회 실패":L"이전 값";
             else caption+=L" · 이전";
@@ -758,7 +777,7 @@ void paintSimple() {
         if(!nextPeriod.empty()) {
             hits.push_back({{cx-30,cy+9,cx+30,cy+29},detail+L"\n클릭하면 "+nextPeriod+L" 기준으로 전환",
                             int(item.provider),group,nextPeriod});
-            if(source.error.empty() && !plans[item.provider].idle(time(nullptr))) caption+=L" ⇄";
+            if((online || !external(item.provider)) && source.error.empty() && !plans[item.provider].idle(time(nullptr))) caption+=L" ⇄";
         } else if(periods.size()==1) {
             hits.push_back({{cx-30,cy+9,cx+30,cy+29},detail+L"\n제공되는 한도는 한 종류입니다."});
         }
@@ -1420,7 +1439,7 @@ void paintContents() {
             label(s.name.c_str(),25,top,108,19,view==Mini?2:3);
             if(compactMini) {
                 auto state=queryState(i,now);
-                wstring status=state?wstring(state)+L"…":plan.idle(now)?L"대기":L"";
+                wstring status=state?wstring(state)+(!online && external(i)?L"":L"…"):plan.idle(now)?L"대기":L"";
                 bool hasPercent=std::any_of(s.rows.begin(),s.rows.end(),[](const Row& row){return row.left>=0;});
                 int right=width-25;
                 if(hasPercent) {
@@ -1441,11 +1460,12 @@ void paintContents() {
                 if(s.dataTime && lastQuery-s.dataTime>=180) status+=localTime(s.dataTime);
                 if(plan.idle(now)) status=L"대기";
                 auto state=queryState(i,now);
-                if(state) {
+                if(!online && external(i)) status=L"오프라인";
+                else if(state) {
                     status=wstring(state)+L"…";
                     if(view==Mini && right-x-51<(current==int(i)?45:65)) status=L"…";
                 }
-                label(status.c_str(),x+51,top,right-x-51,19,0,colors().muted,DT_RIGHT);
+                label(status.c_str(),x+51,top,right-x-51,19,0,!online && external(i)?colors().warning:colors().muted,DT_RIGHT);
                 {
                     wstring detail=readingInfo(i);
                     if(plan.watching) detail+=(i==3 || i==4 || i==6)?L"  ·  로컬 활동 파일 감지 중":L"  ·  활동 감지 중";
@@ -1660,7 +1680,7 @@ void armPoll() {
     KillTimer(win,Poll);
     if(schedule.paused() || testing || current>=0) return;
     time_t now=time(nullptr),next=LLONG_MAX;
-    for(size_t i=0;i<sources.size();i++) if(sources[i].selected && !plans[i].idle(now))
+    for(size_t i=0;i<sources.size();i++) if(sources[i].selected && pollAllowed(i,now) && !plans[i].idle(now))
         next=min(next,plans[i].deadline());
     if(next==LLONG_MAX) return;
     if(next<=now) beginPoll(false);
@@ -1668,7 +1688,6 @@ void armPoll() {
 }
 // Clear each bit only when checking the file for a new read. Notifications
 // received during the read must still force the following scheduled check.
-constexpr unsigned fileProviders=(1u<<2)|(1u<<5);
 unsigned dirtyFiles=fileProviders;
 void onActivity() {
     auto now=time(nullptr);
@@ -1780,17 +1799,18 @@ void nextSource() {
             plans[i].finish(time(nullptr),false);
             continue;
         }
-        localRead=i==0 && !manual && plans[i].lastActivity>=plans[i].lastAttempt &&
-            now-plans[i].lastActivity<=180 && plans[i].lastDirect && now<plans[i].lastDirect+900 &&
-            !source.rows.empty() && source.error.empty();
+        bool restoring=online && (reconnectMask&(1u<<i));
+        if(restoring) reconnectMask&=~(1u<<i);
+        localRead=i==0 && (!online || (!manual && !restoring && canUseSnapshot(now)));
         readingAgy=false;
         parsingAgyFrom=0;
         bool started=false;
-        if(i==1 && deferredAgy.fresh()) {
+        if(i==1 && !restoring && deferredAgy.fresh()) {
             parsingAgyFrom=deferredAgy.received;
             started=worker.start(helper,L"--read --agy-json",std::move(deferredAgy.raw));
             deferredAgy.clear();
         } else {
+            if(!online && external(i) && !localRead) continue;
             readingAgy=i==1 && startAgy();
             started=readingAgy || worker.start(helper,localRead?L"--read snapshot":L"--read \""+source.name+L"\"");
         }
@@ -1817,10 +1837,46 @@ void beginPoll(bool force) {
     updateWatches();
     manualUntil=force?GetTickCount64()+idleSeconds*1000ULL:0;
     for(size_t i=0;i<sources.size();i++)
-        if(sources[i].selected && (force || plans[i].due(time(nullptr)))) pending|=1u<<i;
+        if(sources[i].selected && (force?(online || !external(i)):requested(i,time(nullptr)))) pending|=1u<<i;
     if(pending) nextSource();else armPoll();
 }
+bool setOnline(bool connected,time_t now) {
+    if(online==connected) return false;
+    online=connected;
+    if(!online) {
+        // Already launched processes may finish, but their stale responses must
+        // not replace the last good reading or commit a failed attempt.
+        if(current>=0 && external(current) && !localRead && !(current==1 && parsingAgyFrom))
+            discard=true;
+        pending&=fileProviders;
+        if(deferredAgy.fresh()) pending|=1u<<1;
+    } else deferredAgy.clear();
+    for(size_t i=0;i<sources.size();++i) {
+        if(!sources[i].selected || !external(i)) continue;
+        if(!plans[i].idle(now) || current==int(i)) reconnectMask|=1u<<i;
+    }
+    if(online) pending|=reconnectMask;
+    return true;
+}
+bool checkNetwork() {
+    if(testing || schedule.paused()) return false;
+    auto connected=network.read();
+    // Recheck even with a subscription to recover from lost service events.
+    SetTimer(win,CheckNetwork,network.subscribed()?60000:10000,nullptr);
+    return connected && setOnline(*connected,time(nullptr));
+}
+void networkChanged() {
+    if(!checkNetwork()) return;
+    syncRefresh();
+    invalidate();
+    if(current<0) {
+        if(pending) nextSource();
+        else armPoll();
+    }
+}
 void pauseOrResume() {
+    if(schedule.paused()) KillTimer(win,CheckNetwork);
+    else checkNetwork();
     syncTaskClock();
     syncMemory();
     refreshPulse();
@@ -1870,8 +1926,10 @@ void settingsChanged(const wstring& command) {
         if(s.name!=command.substr(1)) continue;
         s.selected=command[0]==L'+';
         if(!s.selected && browsing==i) browsing=noSource;
-        if(s.selected) pending|=1u<<i;
+        if(s.selected && !online && external(i)) reconnectMask|=1u<<i;
+        else if(s.selected) pending|=1u<<i;
         else {
+            reconnectMask&=~(1u<<i);
             pending&=~(1u<<i);
             if(i==1) deferredAgy.clear();
             if(current==int(i)) discard=true;
@@ -2441,6 +2499,11 @@ void updateCodexAlerts(const CodexStatus* alert) {
 LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     if(message==taskbarCreated && taskbarCreated) {Shell_NotifyIconW(NIM_ADD,&tray);return 0;}
     switch(message) {
+    case connectivityChanged:
+        // Preview can exercise the rendering without touching the PC network.
+        if(testing) {online=wp!=0;invalidate();}
+        else networkChanged();
+        return 0;
     case SoundChanged:return (codexOptions&AlertSound)!=0;
     case checkTerminalFocus:
         updateCodexAlerts(nullptr);
@@ -2508,6 +2571,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         return 0;
     case WM_TIMECHANGE:syncResets();break;
     case WM_TIMER:
+        if(wp==CheckNetwork) {networkChanged();return 0;}
         if(wp==ResetTimer) {syncResets();return 0;}
         if(wp==TaskClock) {
             syncTaskClock();
@@ -2790,6 +2854,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     if(!preferredPosition) rememberPosition();
     else if(!MonitorFromPoint({px(preferredPosition->x),px(preferredPosition->y)},MONITOR_DEFAULTTONULL))
         SetTimer(win,RestorePosition,10000,nullptr);
+    if(!testing) {network.start(win);checkNetwork();}
     ShowWindow(win,SW_SHOWNOACTIVATE);
     syncMemory();
     updateWatches();
@@ -2826,6 +2891,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
             DispatchMessageW(&msg);
         }
     }
+    network.stop();
     buffer.reset();
     for(auto f:fonts) DeleteObject(f);
     CloseHandle(mutex);
