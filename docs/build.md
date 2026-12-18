@@ -21,3 +21,7 @@ powershell.exe -NoProfile -STA -File .\test-native.ps1
 powershell.exe -NoProfile -STA -File .\test-widget.ps1
 powershell.exe -NoProfile -STA -File .\test-alerts.ps1
 ~~~
+
+실제 Windows Terminal 탭과 위젯 사이의 연결을 확인하려면 `powershell.exe -NoProfile -STA -File .\test-native.ps1 -TerminalTabs`를 실행한다. 별도 창에 테스트 탭 3개가 열려 자동으로 전환되는 동안 다른 창에 포커스를 주지 않는다. 모의 CLI가 얻은 탭 ID로 제출한 뒤 Codex·Claude Code·Antigravity·GitHub Copilot 형식의 모의 완료 응답을 `Worker.cs`의 파서에 전달한다. 완료 응답에 탭 ID가 없어도 제출 탭을 찾아 미확인이 2건에서 1건, 0건으로 줄어야 한다. 실서비스에 질문을 보내지 않는다.
+
+`powershell.exe -NoProfile -File .\test-soak.ps1 -Seconds 120 -Rounds 1200`은 별도 모의 위젯을 띄워 대기 구간과 두 번의 보기 전환 구간을 측정한다. 3회마다 절전과 복귀 메시지를 보내며 PC의 실제 전원 상태는 바꾸지 않는다. 두 테스트는 미리 보기 창을 공유하므로 한 번에 하나씩 실행한다.
