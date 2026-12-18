@@ -1,6 +1,7 @@
 #pragma once
 #include <psapi.h>
 #include <tlhelp32.h>
+#include <winternl.h>
 #include <deque>
 
 namespace {
@@ -103,6 +104,94 @@ Series memoryGroup(const wchar_t* name,bool includeAI) {
     }
     return SeriesCount;
 }
+
+// Inspect only the launcher and entry point. A package mentioned later in a
+// prompt, a preload option, or another script's arguments is not a CLI.
+Series nodeEntryGroup(std::wstring_view command) {
+    using View=std::wstring_view;
+    auto token=[&]() -> View {
+        auto first=command.find_first_not_of(L" \t");
+        if(first==View::npos) return {};
+        command.remove_prefix(first);
+        bool quoted=command.front()==L'"';
+        if(quoted) command.remove_prefix(1);
+        auto end=quoted?command.find(L'"'):command.find_first_of(L" \t");
+        if(quoted && end==View::npos) return {};
+        auto word=command.substr(0,end);
+        command.remove_prefix(word.size()+quoted);
+        if(!command.empty() && command.front()!=L' ' && command.front()!=L'\t') return {};
+        return word;
+    };
+    auto exe=token();
+    if(exe.empty()) return SeriesCount;
+    exe.remove_prefix(exe.find_last_of(L"\\/")+1);
+    auto matches=[](View text,View pattern) {
+        if(text.size()!=pattern.size()) return false;
+        for(size_t i=0;i<text.size();++i) {
+            auto c=text[i];
+            if(c>=L'A' && c<=L'Z') c+=L'a'-L'A';
+            if((c==L'/'?L'\\':c)!=pattern[i]) return false;
+        }
+        return true;
+    };
+    if(!matches(exe,L"node") && !matches(exe,L"node.exe")) return SeriesCount;
+    auto file=token();
+    if(file==L"--") file=token();
+    if(file.empty() || file.front()==L'-' || file.find_first_of(L"\"\r\n")!=View::npos) return SeriesCount;
+    auto entry=[&](View suffix) {
+        if(file.size()<suffix.size()) return false;
+        auto start=file.size()-suffix.size();
+        return (!start || file[start-1]==L'\\' || file[start-1]==L'/') && matches(file.substr(start),suffix);
+    };
+    if(entry(L"node_modules\\@anthropic-ai\\claude-code\\cli.js")) return ClaudeRam;
+    if(entry(L"node_modules\\@openai\\codex\\bin\\codex.js")) return CodexRam;
+    if(entry(L"node_modules\\@github\\copilot\\npm-loader.js") ||
+       entry(L"node_modules\\@github\\copilot\\index.js")) return CopilotRam;
+    return SeriesCount;
+}
+
+// ProcessCommandLineInformation is optional. Never fall back to reading a
+// remote PEB or asking for more than PROCESS_QUERY_LIMITED_INFORMATION.
+std::optional<Series> queryNodeEntry(HANDLE process) {
+    using Query=NTSTATUS (NTAPI*)(HANDLE,PROCESSINFOCLASS,PVOID,ULONG,PULONG);
+    static auto query=reinterpret_cast<Query>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"),"NtQueryInformationProcess"));
+    if(!query) return {};
+    constexpr auto commandLine=static_cast<PROCESSINFOCLASS>(60);
+    ULONG size=0;
+    query(process,commandLine,nullptr,0,&size);
+    if(size<sizeof(UNICODE_STRING) || size>sizeof(UNICODE_STRING)+65536) return {};
+    auto data=static_cast<UNICODE_STRING*>(HeapAlloc(GetProcessHeap(),0,size));
+    if(!data) return {};
+    std::optional<Series> group;
+    ULONG written=0;
+    if(query(process,commandLine,data,size,&written)>=0 && written>=sizeof(*data) && written<=size) {
+        auto offset=uintptr_t(data->Buffer)-uintptr_t(data);
+        if(offset>=sizeof(*data) && offset<=written && offset%sizeof(wchar_t)==0 &&
+           data->Length && data->Length%sizeof(wchar_t)==0 && data->Length<=written-offset)
+            group=nodeEntryGroup({data->Buffer,data->Length/sizeof(wchar_t)});
+    }
+    SecureZeroMemory(data,size);
+    HeapFree(GetProcessHeap(),0,data);
+    return group;
+}
+
+struct NodeCache {
+    struct Item {FILETIME created;Series group;};
+    std::map<DWORD,Item> items;
+    std::optional<Series> lookup(DWORD pid,FILETIME created) const {
+        auto it=items.find(pid);
+        if(it==items.end() || CompareFileTime(&it->second.created,&created)) return {};
+        return it->second.group;
+    }
+    std::optional<Series> identify(DWORD pid,HANDLE process,const NodeCache& previous) {
+        FILETIME created,exit,kernel,user;
+        if(!GetProcessTimes(process,&created,&exit,&kernel,&user)) return {};
+        auto group=previous.lookup(pid,created);
+        if(!group) group=queryNodeEntry(process);
+        if(group) items.emplace(pid,Item{created,*group});
+        return group;
+    }
+} nodeCache;
 constexpr ULONGLONG missingBytes=~0ULL;
 struct MemorySample {
     ULONGLONG at=0;
@@ -172,6 +261,8 @@ struct HelperCache {
 HelperCache helpers;
 MemoryReading measureMemory(MemoryScope scope,MemorySample* detail=nullptr) {
     if(scope!=MemoryScope::Widget) helpers.reset();
+    NodeCache previous;
+    previous.items.swap(nodeCache.items);
     MEMORYSTATUSEX physical{};
     physical.dwLength=sizeof(physical);
     if(scope==MemoryScope::Off || !GlobalMemoryStatusEx(&physical)) return {};
@@ -204,10 +295,18 @@ MemoryReading measureMemory(MemoryScope scope,MemorySample* detail=nullptr) {
         auto pid=entry.th32ProcessID;
         if(pid==GetCurrentProcessId()) continue;
         auto group=memoryGroup(entry.szExeFile,!widget);
-        if(group==SeriesCount) continue;
+        bool node=!widget && !_wcsicmp(entry.szExeFile,L"node.exe");
+        if(group==SeriesCount && !node) continue;
         if(!ProcessIdToSessionId(pid,&other)) {result.approximate=true;cacheable=false;continue;}
         if(session!=other) continue;
         auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|(widget?SYNCHRONIZE:0),FALSE,pid);
+        if(node) {
+            if(!process) {result.approximate=true;continue;}
+            auto identified=nodeCache.identify(pid,process,previous);
+            if(!identified) result.approximate=true;
+            if(!identified || *identified==SeriesCount) {CloseHandle(process);continue;}
+            group=*identified;
+        }
         if(widget && process) {helpers.processes.push_back(process);continue;}
         if(widget) {
             cacheable=false;

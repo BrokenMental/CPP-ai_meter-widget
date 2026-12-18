@@ -1380,6 +1380,7 @@ void trackChipTip() {
 }
 void syncMemory() {
     if(memoryScope!=MemoryScope::Widget || schedule.paused()) helpers.reset();
+    if(schedule.paused() || (!memoryWindow && memoryScope!=MemoryScope::AI)) nodeCache.items.clear();
     KillTimer(win,MemoryTimer);
     KillTimer(win,MemoryHover);
     hideChipTip();

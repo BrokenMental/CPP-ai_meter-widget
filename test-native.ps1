@@ -2,6 +2,41 @@ param([string]$OutDir='bin',[switch]$TerminalTabs,[switch]$LocalHooks)
 $ErrorActionPreference='Stop'
 Set-Location $PSScriptRoot
 $previewDir=(New-Item -ItemType Directory -Force (Join-Path $OutDir 'build\previews')).FullName
+function Test-MeterNodeMemory {
+    $node=Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if(!$node){'Node process fixtures skipped (node.exe unavailable)';return}
+    $root=(New-Item -ItemType Directory -Path (Join-Path $OutDir ("build\Node fixtures "+[guid]::NewGuid().ToString('N')))).FullName
+    $children=@()
+    $savedOptions=$env:NODE_OPTIONS
+    try {
+        $env:NODE_OPTIONS=$null
+        $entries=@('node_modules\@anthropic-ai\claude-code\cli.js','node_modules\@openai\codex\bin\codex.js',
+                   'node_modules\@github\copilot\npm-loader.js','ordinary.js')
+        foreach($entry in $entries) {
+            $file=Join-Path $root $entry
+            New-Item -ItemType Directory -Force (Split-Path $file) | Out-Null
+            [IO.File]::WriteAllText($file,'global.sample=Buffer.alloc(12*1024*1024,1); require("fs").writeFileSync(__filename+".ready","ok"); setTimeout(()=>{},30000);')
+            # The ordinary app mentions Claude's path as data, never as its entry point.
+            $arguments='"'+$file+'" "'+(Join-Path $root $entries[0])+'"'
+            $children+=Start-Process -FilePath $node.Source -ArgumentList $arguments -WorkingDirectory $root -WindowStyle Hidden -PassThru
+        }
+        for($i=0;$i -lt 100;$i++){
+            if(@($entries | Where-Object {!(Test-Path -LiteralPath (Join-Path $root ($_+'.ready')))}).Count -eq 0){break}
+            Start-Sleep -Milliseconds 100
+        }
+        if($i -eq 100){throw 'Node memory fixtures did not start'}
+        $ids=@($children | ForEach-Object {$_.Id})
+        & "$OutDir\build\WidgetTest.exe" --node-fixtures @ids
+        if($LASTEXITCODE){throw 'Node memory fixture classification failed'}
+    } finally {
+        $env:NODE_OPTIONS=$savedOptions
+        foreach($child in $children){
+            if(!$child.HasExited){$child.Kill();[void]$child.WaitForExit(2000)}
+            $child.Dispose()
+        }
+    }
+}
+Test-MeterNodeMemory
 Add-Type -AssemblyName System.Drawing,UIAutomationClient,UIAutomationTypes
 Add-Type @'
 using System;

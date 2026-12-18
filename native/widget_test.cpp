@@ -598,7 +598,49 @@ static void testUsageHistory(const wstring& file) {
     assert(DeleteFileW(file.c_str()));
     puts("Usage history, persistence, units and four time ranges passed");
 }
-int main() {
+static void testNodeEntries() {
+    assert(nodeEntryGroup(LR"("C:\Program Files\nodejs\node.exe" "C:\AI Apps\node_modules\@anthropic-ai\claude-code\cli.js" --help)")==ClaudeRam);
+    assert(nodeEntryGroup(L"NODE.EXE\t-- C:/npm/node_modules/@OpenAI/Codex/bin/codex.js")==CodexRam);
+    assert(nodeEntryGroup(L"node node_modules/@github/copilot/npm-loader.js")==CopilotRam);
+    assert(nodeEntryGroup(L"node ./node_modules/@github/copilot/index.js")==CopilotRam);
+    for(auto line:{L"",L"node",L"node cli.js",L"node app.js node_modules/@anthropic-ai/claude-code/cli.js",
+                   L"node -e node_modules/@openai/codex/bin/codex.js",L"node --require node_modules/@github/copilot/index.js",
+                   L"node other_node_modules/@github/copilot/index.js",L"node node_modules/@github/copilot/sdk/index.js",
+                   L"node node_modules/@anthropic-ai/claude-code/cli.js.bak",L"node \"node_modules/@github/copilot/index.js",
+                   L"node \"node_modules/@github/copilot/index.js\".tmp",L"other.exe node_modules/@github/copilot/index.js"})
+        assert(nodeEntryGroup(line)==SeriesCount);
+    NodeCache cache;
+    cache.items[12]={{3,4},ClaudeRam};
+    assert(cache.lookup(12,{3,4})==ClaudeRam && !cache.lookup(12,{4,4}) && !cache.lookup(13,{3,4}));
+    assert(!queryNodeEntry(nullptr));
+    puts("Node entry paths, argument exclusions and PID reuse passed");
+}
+
+// Optional integration test with four local Node fixtures launched by test-native.ps1.
+static void testNodeProcesses(char** ids) {
+    const Series expected[]={ClaudeRam,CodexRam,CopilotRam,SeriesCount};
+    for(int pass=0;pass<2;++pass) {
+        MemorySample point;
+        auto total=measureMemory(MemoryScope::AI,&point);
+        auto sum=point.bytes[WidgetRam];
+        for(int i=CodexRam;i<SeriesCount;i++) sum+=point.bytes[i];
+        assert(total.total && total.bytes==sum);
+        for(size_t i=0;i<std::size(expected);++i) {
+            DWORD pid=strtoul(ids[i],nullptr,10);
+            auto it=nodeCache.items.find(pid);
+            assert(it!=nodeCache.items.end() && it->second.group==expected[i]);
+            if(expected[i]!=SeriesCount) assert(point.bytes[expected[i]]>=8*MiB);
+        }
+    }
+    measureMemory(MemoryScope::Widget);
+    assert(nodeCache.items.empty());
+    measureMemory(MemoryScope::PC);
+    assert(nodeCache.items.empty());
+    puts("Node process classification and working sets passed (two scans, four fixtures)");
+}
+int main(int argc,char** argv) {
+    if(argc==6 && !strcmp(argv[1],"--node-fixtures")) {testNodeProcesses(argv+2);return 0;}
+    testNodeEntries();
     testResetAlerts();
     testMemoryLevels();
     testMemoryCache();

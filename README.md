@@ -86,7 +86,7 @@ Codex, Claude Code, Antigravity, GitHub Copilot CLI를 지원합니다. 클릭 �
 | 범위 | 포함 항목 |
 | --- | --- |
 | 위젯만 | 현재 위젯과 같은 Windows 세션의 AI Meter 도우미. 설정을 열거나 탭을 감시할 때 값이 늘 수 있습니다. |
-| AI 전체 | 위젯과 도우미에 실행 파일 이름으로 인식한 Codex, Claude, Copilot, Antigravity 앱과 서버를 더합니다. 브라우저 탭과 일반 Node.js 등 구분할 수 없는 프로세스는 제외합니다. |
+| AI 전체 | 위젯과 도우미에 Codex, Claude, Copilot, Antigravity 앱과 서버를 더합니다. 알려진 Node.js 기반 CLI도 포함하고 일반 Node.js 앱과 브라우저 탭은 제외합니다. |
 | PC 전체 | 전체 실제 메모리에서 사용 가능한 메모리를 뺀 값으로 Windows와 모든 프로그램을 포함합니다. |
 
 **MB / GB**를 고르면 막대 눈금은 위젯 100 MB, AI 전체 4 GB에서 시작합니다. 사용량이 눈금을 넘으면 전체 RAM 범위 안에서 눈금을 두 배씩 늘립니다. 예를 들어 `24.0 / 100 MB`는 현재 24 MB를 사용하고 막대 끝이 100 MB라는 뜻입니다. 이 숫자는 사용 한도를 정하지 않습니다.
@@ -105,7 +105,11 @@ Codex, Claude Code, Antigravity, GitHub Copilot CLI를 지원합니다. 클릭 �
 
 ‘위젯만’은 측정을 시작할 때와 새 도우미의 시작 신호를 받았을 때 목록을 갱신하고 1분마다 다시 확인합니다. 종료된 도우미는 다음 측정에서 빠집니다. 구버전 도우미처럼 시작 신호가 없으면 합산까지 최대 1분 정도 걸릴 수 있습니다.
 
-앱별 [전용 작업 집합](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2)을 합산하며 여러 탭이 쓰는 서버 프로세스도 한 번만 셉니다. Node.js로 실행되는 Claude Code 등은 일반 Node.js 앱과 구분하기 어려워 빠질 수 있습니다. 일부 대상에 접근하지 못하거나 공유 메모리를 포함하는 작업 집합으로 대체하면 ‘약’을 표시합니다. 용량은 1,024진법입니다.
+앱별 [전용 작업 집합](https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex2)을 합산하며 여러 탭이 쓰는 서버 프로세스도 한 번만 셉니다. 일부 대상에 접근하지 못하거나 공유 메모리를 포함하는 작업 집합으로 대체하면 ‘약’을 표시합니다. 용량은 1,024진법입니다.
+
+**Node.js 구분 방법** — AI별 메모리를 측정할 때만 같은 Windows 세션의 `node.exe` 명령줄을 로컬에서 일시적으로 읽습니다. AI 전체를 선택하거나 메모리 상세 창 또는 칩 설명을 열 때 해당합니다. 실행 파일과 시작 스크립트 경로만 판정에 사용하고 명령줄은 저장하거나 전송하지 않습니다. 프로세스 ID와 생성 시각이 같으면 이전 분류를 재사용하고 메모리 사용량은 다시 측정합니다.
+
+시작 스크립트가 `node_modules` 아래의 `@anthropic-ai/claude-code/cli.js`, `@openai/codex/bin/codex.js`, `@github/copilot/npm-loader.js` 또는 `@github/copilot/index.js`인 경우만 더합니다. 다른 앱의 인수에 이 경로가 있어도 제외합니다. 별도 실행 래퍼, 스크립트 앞에 Node 옵션을 붙인 실행, 다른 설치 구조는 빠질 수 있습니다.
 
 ## 메모리 상세 창
 
