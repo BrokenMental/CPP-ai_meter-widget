@@ -2,7 +2,7 @@
 
 Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 시각, 크레딧 잔액을 확인합니다. 사용량을 조회할 때 모델에 프롬프트를 보내지 않습니다.
 
-**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.3.1 릴리즈 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.3.1)
+**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.4.0 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.4.0)
 
 <p align="center">
   <a href="docs/readme/full.png"><img src="docs/readme/full.png" width="235" alt="기본 보기의 사용 한도와 초기화까지 남은 시간"></a>
@@ -12,7 +12,11 @@ Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 �
 
 왼쪽부터 **기본 · 미니 · 심플** 보기입니다. 화면은 예시 데이터로 촬영했습니다.
 
-## 로컬 개발 버전
+## v1.4.0에서 달라진 점
+
+- 트레이에서 AI별 사용량 통계와 메모리 추이를 확인할 수 있습니다. 한도 초기화 예정 시각이 되면 트레이에서 알려 줍니다.
+- 미확인 알림과 장기 작업이 함께 있으면 한 줄에 두 칸으로 표시합니다. 작업 시간에서 승인·입력 대기를 제외합니다.
+- 오프라인에서는 외부 조회를 멈추고 연결이 돌아오면 자동으로 갱신합니다. 위젯 모서리도 더 부드럽게 표시합니다.
 
 - 시작 시 온라인이면 GitHub의 최신 정식 릴리스를 백그라운드에서 확인합니다. 오프라인이면 연결이 복구될 때까지 기다립니다. 로컬 날짜 기준 하루 한 번만 요청하고, 실패해도 같은 날 재시도하지 않습니다. 계속 켜 둔 상태에서는 다음 실행 때 다시 확인합니다.
 - 새 버전 알림이나 트레이의 **새 버전 보기**를 누르면 GitHub 릴리스 페이지가 열립니다. 다운로드와 설치는 직접 선택합니다. 확인 날짜와 새 버전 태그만 `%LOCALAPPDATA%\AiMeter\release.txt`에 저장합니다.

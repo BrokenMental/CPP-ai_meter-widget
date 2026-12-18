@@ -23,7 +23,7 @@ class Check {
         try {
             if(check(response("v1.10.0"))!="+v1.10.0" || Meter.CheckRelease(path,day,unexpected)!="v1.10.0")
                 throw new Exception("release cache");
-            foreach(string tag in new[]{"v1.3.1","v1.2.9","v2.0.0-beta","v2.0.0.1","http://example"})
+            foreach(string tag in new[]{"v1.4.0","v1.3.1","v1.2.9","v2.0.0-beta","v2.0.0.1","http://example"})
                 if(check(response(tag))!="") throw new Exception("release tag");
             if(check(response("v2.0.0").Replace("false","true"))!="") throw new Exception("preview");
             try { Meter.CheckRelease(path,day=day.AddDays(1),()=>{throw new IOException();}); }
