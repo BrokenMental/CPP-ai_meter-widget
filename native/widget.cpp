@@ -1005,21 +1005,22 @@ wstring taskHint(const CodexStatus* item=featuredTask()) {
         (item->tab.empty()?L"\n오른쪽 체크를 눌러 확인":L"\n클릭하여 세션으로 이동"):
         unreadCount()>1?L"\n클릭하여 미확인 알림 펼치기":L"\n클릭하여 전체 작업과 Windows 알림 설정 보기");
 }
+COLORREF longTaskTone() {return light?RGB(90,57,180):RGB(198,170,255);}
 COLORREF taskTone(const CodexStatus& item) {
-    if(item.longRunning()) return light?RGB(90,57,180):RGB(198,170,255);
+    if(item.longRunning()) return longTaskTone();
     if(item.event==L"error") return colors().critical;
     if(item.event==L"done") return light?RGB(10,111,82):RGB(114,219,179);
     return item.event==L"input" || item.event==L"approval"?colors().warning:colors().text;
 }
-void paintEntries(int y,int count) {
+void paintEntries(int y,int count,bool splitRow=false) {
     int pages=(count+pageSize-1)/pageSize;
-    if(pages>1) {
+    if(!splitRow && pages>1) {
         label(L"‹",width-134,y,26,28,7,colors().text,DT_CENTER);
         auto page=to_wstring(taskPage+1)+L"/"+to_wstring(pages);
         label(page.c_str(),width-108,y,38,28,8,colors().text,DT_CENTER);
         label(L"›",width-70,y,26,28,7,colors().text,DT_CENTER);
     }
-    label(L"⌃",width-39,y+2,26,28,4,colors().text,DT_CENTER);
+    if(!splitRow) label(L"⌃",width-39,y+2,26,28,4,colors().text,DT_CENTER);
     for(int i=0;i<pageSize;i++) {
         auto item=taskAt(taskPage*pageSize+i);
         if(!item) break;
@@ -1060,9 +1061,10 @@ void paintCountBadge(int x,int y,int span,COLORREF fill,COLORREF background) {
     }
     drawPixels(x,y,w,h,pixels);
 }
-void paintStack(int y,int count,COLORREF face,COLORREF accent) {
+void paintStack(int y,int count,COLORREF face,COLORREF accent,int right=0) {
+    if(!right) right=width-10;
     int depth=stackDepth(count);
-    int w=px(width-10+depth)-px(10),h=px(y+28+depth)-px(y);
+    int w=px(right+depth)-px(10),h=px(y+28+depth)-px(y);
     static vector<DWORD> pixels;
     pixels.assign(w*h,dibColor(compactMini?colors().card:colors().background));
     // The lower cards keep a neutral edge while the top card pulses.
@@ -1070,7 +1072,7 @@ void paintStack(int y,int count,COLORREF face,COLORREF accent) {
     const int stroke=px(1),radius=px(10);
     for(int layer=min(2,count-1);layer>=0;--layer) {
         int offset=layer*stackStep;
-        int left=px(10+offset)-px(10),right=px(width-10+offset)-px(10);
+        int left=px(10+offset)-px(10),edge=px(right+offset)-px(10);
         int top=px(y+offset)-px(y),bottom=px(y+offset+28)-px(y);
         auto surface=layer?blend(colors().card,neutral,layer==1?4:2):face;
         auto border=layer?blend(colors().card,neutral,layer==1?6:4):
@@ -1079,9 +1081,9 @@ void paintStack(int y,int count,COLORREF face,COLORREF accent) {
             int dy=min(j-top,bottom-1-j);
             double curve=max(0.,radius-dy-.5);
             // Only the bottom and right edges can extend beyond the next card.
-            int start=layer && j<bottom-radius-px(stackStep)?right-radius-px(stackStep):left;
-            for(int i=start;i<right;i++) {
-                double dx=min(i-left,right-1-i)+.5;
+            int start=layer && j<bottom-radius-px(stackStep)?edge-radius-px(stackStep):left;
+            for(int i=start;i<edge;i++) {
+                double dx=min(i-left,edge-1-i)+.5;
                 double distance=min(dx,dy+.5);
                 if(curve>0 && dx<radius)
                     distance=radius-sqrt((radius-dx)*(radius-dx)+curve*curve);
@@ -1096,12 +1098,60 @@ void paintStack(int y,int count,COLORREF face,COLORREF accent) {
     }
     drawPixels(10,y,w,h,pixels);
 }
+int taskDivider() {return width/2;}
+int paintedLongCount=0;
+void paintTaskCount(int from,int to,int y,int count,const wchar_t* title,
+                    COLORREF badge,COLORREF background,COLORREF ink) {
+    int span=count<10?20:26;
+    RECT bounds{};
+    SelectObject(buffer.dc,fonts[2]);
+    DrawTextW(buffer.dc,title,-1,&bounds,DT_CALCRECT|DT_SINGLELINE|DT_NOPREFIX);
+    int textWidth=unit(bounds.right);
+    int x=(from+to-span-6-textWidth)/2;
+    paintCountBadge(x,y+4,span,badge,background);
+    label(to_wstring(count).c_str(),x,y+4,span,20,2,RGB(20,23,38),DT_CENTER);
+    label(title,x+span+6,y,to-x-span-6,28,2,ink);
+}
+void paintSplitTasks(int y,const TaskSummary& summary,int count,ULONGLONG now) {
+    auto& p=colors();
+    int mid=taskDivider(),end=mid-5;
+    bool expanded=taskList!=TaskList::Closed;
+    auto accent=count?signalColor(currentSignal()):p.muted;
+    auto face=count && !expanded?blend(p.card,accent,1+widgetLevel*5/fullIntensity):p.card;
+    if(!expanded && count>1) paintStack(y,count,face,accent,end);
+    else box(10,y,end-10,28,face,9);
+    if(!count && summary.regular) {
+        auto& task=*summary.regular;
+        auto elapsed=task.liveTime(now);
+        int span=elapsed.size()>5?51:36;
+        label(task.provider().c_str(),18,y,end-30-span,28,2,p.text);
+        label(elapsed.c_str(),end-8-span,y,span,28,8,p.muted,DT_RIGHT);
+    } else {
+        paintTaskCount(10,end,y,count,L"미확인",accent,face,count?p.text:p.muted);
+        if(expanded && count>pageSize) {
+            label(L"‹",10,y,17,28,7,p.text,DT_CENTER);
+            label(L"›",end-17,y,17,28,7,p.text,DT_CENTER);
+        }
+    }
+    auto purple=longTaskTone();
+    auto background=blend(p.card,purple,2);
+    box(mid+5,y,width-15-mid,28,background,9);
+    paintTaskCount(mid+5,width-10,y,summary.longCount,L"장기 작업",
+                    light?RGB(199,181,255):purple,background,purple);
+    if(expanded) paintEntries(y,count,true);
+}
 void paintTaskRow() {
     auto now=GetTickCount64();
     auto item=featuredTask(now);
     if(!item) return;
     int y=height-footer+5;
     auto count=unreadCount();
+    TaskSummary summary(now);
+    paintedLongCount=summary.longCount;
+    if(summary.longCount) {
+        paintSplitTasks(y,summary,count,now);
+        return;
+    }
     auto tone=taskTone(*item);
     auto signal=currentSignal();
     int level=signal==Signal::None?0:widgetLevel;
@@ -1121,14 +1171,14 @@ void paintTaskRow() {
     int left=20,right=width-(compactMini?20:36);
     if(count>1) {
         int span=count<10?20:26;
-        if(compactMini) left=(width-span-72)/2;
+        if(compactMini) left=(width-span-46)/2;
         auto badge=signalColor(signal);
         paintCountBadge(left,y+4,span,badge,background);
         label(to_wstring(count).c_str(),left,y+4,span,20,2,RGB(20,23,38),DT_CENTER);
         left+=span+8;
     }
     if(expanded || (compactMini && count>1)) {
-        label(L"미확인 알림",left,y,80,28,2,expanded?colors().text:ink);
+        label(L"미확인",left,y,48,28,2,expanded?colors().text:ink);
         if(expanded) paintEntries(y,count);
         return;
     }
@@ -1164,10 +1214,17 @@ void paintControls(time_t now) {
     }
 }
 bool taskTicking=false;
-void syncTaskClock() {
+bool taskTimeVisible(const TaskSummary& summary) {
     auto task=featuredTask();
-    bool active=win && !schedule.paused() && task &&
-        ((task->running() && task->started) || (task->waiting() && unreadCount()==1));
+    if(!task) return false;
+    if(task->unread) return !summary.longCount && task->waiting() && unreadCount()==1;
+    return summary.regular && summary.regular->started;
+}
+void syncTaskClock() {
+    TaskSummary summary;
+    // A running task can cross the threshold behind an unread notification.
+    // Once only counts are visible, there is no elapsed text left to update.
+    bool active=win && !schedule.paused() && (summary.regular || taskTimeVisible(summary));
     if(active && !taskTicking) taskTicking=SetTimer(win,TaskClock,1000,nullptr)!=0;
     if(!active && taskTicking) {KillTimer(win,TaskClock);taskTicking=false;}
 }
@@ -1999,13 +2056,13 @@ HMENU widgetMenu() {
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
     return menu;
 }
-void popup(bool fromTray=false,bool tasks=false) {
+void popup(bool fromTray=false,bool tasks=false,bool longOnly=false) {
     if(activeMenu || (!fromTray && !IsWindowEnabled(win))) return;
     // The modal settings window normally disables its owner. The tray menu
     // needs an enabled owner for foreground activation and keyboard input.
     bool modal=fromTray && !IsWindowEnabled(win);
     if(modal) EnableWindow(win,TRUE);
-    auto menu=tasks?taskMenu():widgetMenu();
+    auto menu=tasks?taskMenu(longOnly):widgetMenu();
     POINT pt;GetCursorPos(&pt);
     SetForegroundWindow(win);
     activeMenu=menu;
@@ -2026,6 +2083,11 @@ CodexStatus* entryAt(int y) {
 }
 int pageStep(int x) {
     if(unreadCount()<=pageSize) return 0;
+    if(TaskSummary().longCount) {
+        if(x>=10 && x<28) return -1;
+        if(x>=taskDivider()-23 && x<taskDivider()-5) return 1;
+        return 0;
+    }
     if(x>=width-134 && x<width-108) return -1;
     if(x>=width-70 && x<width-44) return 1;
     return 0;
@@ -2033,6 +2095,11 @@ int pageStep(int x) {
 wstring hint(int x,int y) {
     if(onMemoryRow(y)) return onMemoryIcon(x,y)?memoryValue(true):L"";
     if(onTaskRow(y)) {
+        TaskSummary summary;
+        if(summary.longCount && y<height-footer+taskHeight) {
+            if(x>=taskDivider()) return L"장기 작업 "+to_wstring(summary.longCount)+L"건 · 클릭하여 목록 보기";
+            if(!unreadCount()) return summary.regular?taskHint(summary.regular):L"미확인 없음 · 전체 작업 보기";
+        }
         if(taskList==TaskList::Closed) return taskHint();
         if(auto item=entryAt(y)) return x>=width-44?L"확인 처리":taskHint(item);
         if(pageStep(x)) return pageStep(x)<0?L"이전 페이지":L"다음 페이지";
@@ -2141,6 +2208,9 @@ void intervalMenu(int i) {
 void selectSession(const wstring& session);
 void updateCodexAlerts(const CodexStatus* alert);
 void clickTasks(int x,int y) {
+    if(y<height-footer+taskHeight && x>=taskDivider() && TaskSummary().longCount) {
+        popup(false,true,true);return;
+    }
     if(unreadCount()<2) {popup(false,true);return;}
     if(taskList==TaskList::Closed) {
         taskList=TaskList::Open;
@@ -2408,7 +2478,8 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             // A long-running alert must not rearm the countdown clock on every frame.
             int top=px(height-footer),bottom=px(height-footer+taskHeight);
             if(buffer.dc && buffer.w==px(width) && buffer.h==px(height) &&
-               featuredTask() && ps.rcPaint.top>=top && ps.rcPaint.bottom<=bottom) {
+               featuredTask() && paintedLongCount==TaskSummary().longCount &&
+               ps.rcPaint.top>=top && ps.rcPaint.bottom<=bottom) {
                 paintTaskRow();
                 BitBlt(dc,0,top,buffer.w,bottom-top,buffer.dc,0,top,SRCCOPY);
             } else {
@@ -2439,7 +2510,9 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         if(wp==ResetTimer) {syncResets();return 0;}
         if(wp==TaskClock) {
             syncTaskClock();
-            if(taskTicking) {
+            TaskSummary summary;
+            if(paintedLongCount!=summary.longCount) invalidate();
+            else if(taskTicking && taskTimeVisible(summary)) {
                 RECT row{0,px(height-footer),px(width),px(height-footer+taskHeight)};
                 InvalidateRect(win,&row,FALSE);
             }
@@ -2524,7 +2597,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         }
         if(LOWORD(wp)>=longTaskBase && LOWORD(wp)<longTaskBase+std::size(longTaskChoices)) {
             longTaskMinutes=longTaskChoices[LOWORD(wp)-longTaskBase];
-            invalidate();save();return 0;
+            syncTaskClock();invalidate();save();return 0;
         }
         if(LOWORD(wp)>=optionBase && LOWORD(wp)<optionBase+5) {
             codexOptions^=1<<(LOWORD(wp)-optionBase);
@@ -2675,6 +2748,11 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     auto dc=GetDC(nullptr);dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(nullptr,dc);
     load();
     if(testing) {sample();widgetPulse=trayPulse=untilRead;}
+    if(testing && wstring(args).find(L"--preview-long")!=wstring::npos) {
+        auto now=GetTickCount64();
+        codexStatuses={{L"long-a",L"a",L"Demo",L"work",2,false,L"",now,now,4200000},
+                       {L"Claude:long-b",L"b",L"Sample",L"work",1,false,L"",now,now,3900000}};
+    }
     UsagePanel::initialize();
     for(auto& plan:plans) plan.lastActivity=time(nullptr);
     makeFonts();

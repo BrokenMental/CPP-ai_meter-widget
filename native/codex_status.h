@@ -200,19 +200,31 @@ const CodexStatus* featuredTask(ULONGLONG now=GetTickCount64()) {
     return working;
 }
 
-HMENU taskMenu() {
+struct TaskSummary {
+    int longCount=0;
+    const CodexStatus* regular=nullptr;
+    explicit TaskSummary(ULONGLONG now=GetTickCount64()) {
+        for(auto& item:codexStatuses) {
+            if(item.longRunning(now)) ++longCount;
+            else if(!regular && item.running()) regular=&item;
+        }
+    }
+};
+
+HMENU taskMenu(bool longOnly=false) {
     menuSessions.clear();
     auto sessions=CreatePopupMenu();
     if(!sessions) return nullptr;
     auto now=GetTickCount64();
     for(const auto& status:codexStatuses) {
-        if(status.event==L"end") continue;
+        if(status.event==L"end" || (longOnly && !status.longRunning(now))) continue;
         std::wstring row=status.unread?L"● ":L"";
         for(auto c:status.project) {row+=c;if(c==L'&') row+=c;}
         row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+status.state(now)+L" · "+status.clockText()+status.details(now);
         AppendMenuW(sessions,MF_STRING|(status.tab.empty()?MF_GRAYED:0),sessionBase+menuSessions.size(),row.c_str());
         menuSessions.push_back(status.session);
     }
+    if(longOnly) return sessions;
     if(menuSessions.empty()) {
         AppendMenuW(sessions,MF_STRING|MF_GRAYED,0,L"아직 표시할 작업이 없습니다");
         AppendMenuW(sessions,MF_STRING|MF_GRAYED,0,L"알림 연결 후 터미널에서 AI를 새로 실행하세요");

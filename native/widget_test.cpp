@@ -1329,6 +1329,43 @@ int main() {
     DestroyMenu(tasks);
     layout();buffer.init(dc);paintAll();
     assert(taskTone(active)!=colors().text && taskTone(active)!=colors().warning);
+    assert(paintedLongCount==1 && !taskTicking);
+    assert(hint(24,height-footer+12).find(L"미확인 없음")!=wstring::npos);
+    auto tick=GetTickCount64();
+    active.priorRun=0;
+    syncTaskClock();
+    assert(taskTicking);
+    codexStatuses.push_back({L"long1",L"",L"A",L"work",2,false,L"",tick,tick,700000});
+    codexStatuses.push_back({L"long2",L"",L"B",L"work",3,false,L"",tick,tick,800000});
+    assert(TaskSummary().regular==&codexStatuses.front());
+    assert(hint(24,height-footer+12).find(L"soak")!=wstring::npos);
+    for(int i=0;i<5;i++) codexStatuses.push_back({to_wstring(i),L"",L"Demo",L"done",4,true,L"",tick});
+    syncTaskClock();
+    assert(taskTicking && !taskTimeVisible(TaskSummary()));
+    auto filtered=taskMenu(true);
+    assert(GetMenuItemCount(filtered)==2 && menuSessions[0]==L"long1" && menuSessions[1]==L"long2");
+    DestroyMenu(filtered);
+    for(auto mode:{Simple,Mini,Full}) {
+        view=mode;layout();buffer.init(dc);paintAll();
+        assert(paintedLongCount==2 && taskExtraHeight()==6);
+        int y=height-footer+12;
+        assert(hint(width-35,y).find(L"장기 작업 2건")!=wstring::npos);
+        clickTasks(45,y);
+        assert(taskList==TaskList::Open && !taskPage);
+        clickTasks(taskDivider()-13,height-footer+12);
+        assert(taskPage==1 && taskAt(4)->session==L"4");
+        clickTasks(18,height-footer+12);
+        assert(!taskPage);
+        clickTasks(45,height-footer+12);
+        assert(taskList==TaskList::Closed);
+    }
+    codexStatuses.front().priorRun=600000;
+    proc(win,WM_TIMER,TaskClock,0);
+    assert(!taskTicking && TaskSummary().longCount==3);
+    codexStatuses.resize(1);
+    codexStatuses.front().priorRun=0;
+    layout();
+    puts("Split task counts, long-only menu, regular task and unread paging passed");
     syncTaskClock();
     assert(taskTicking);
     for(int i=0;i<100;i++) {

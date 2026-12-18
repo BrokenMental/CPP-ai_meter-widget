@@ -127,7 +127,7 @@ function Save-MeterPreview([string]$Name) {
     return $rect.Width
 }
 if([MeterWindow]::FindWindow('AiMeterNative','AI Meter Widget preview') -ne [IntPtr]::Zero){throw 'Preview already running'}
-$p=Start-Process ".\$OutDir\AiMeterWidget.exe" -ArgumentList '--preview' -WindowStyle Hidden -PassThru
+$p=Start-Process ".\$OutDir\AiMeterWidget.exe" -ArgumentList '--preview-long' -WindowStyle Hidden -PassThru
 for($i=0;$i -lt 60;$i++){
     Start-Sleep -Milliseconds 100
     $handle=[MeterWindow]::FindWindow('AiMeterNative','AI Meter Widget preview')
@@ -147,6 +147,27 @@ try {
         if($band.B -lt 175 -or $band.R -ge $band.B){throw 'Meter scale missing'}
         $bitmap.Save("$previewDir\native-tray.png",[Drawing.Imaging.ImageFormat]::Png)
     } finally {$bitmap.Dispose()}
+    Save-MeterPreview 'native-long-only' | Out-Null
+    if(![MeterWindow]::Relay($handle,"work`tshort`tc`tDemo`t3")){throw 'Regular task dropped'}
+    Start-Sleep -Milliseconds 150
+    Save-MeterPreview 'native-split-working' | Out-Null
+    foreach($id in 1..4){
+        if(![MeterWindow]::Relay($handle,"done`tnote$id`td`tDemo`t$($id+4)")){throw 'Split notice dropped'}
+    }
+    Start-Sleep -Milliseconds 150
+    Save-MeterPreview 'native-split-expanded' | Out-Null
+    Send-MeterEvent 0x100 27
+    Start-Sleep -Milliseconds 200
+    Save-MeterPreview 'native-split' | Out-Null
+    Send-MeterEvent 0x111 5
+    Start-Sleep -Milliseconds 300
+    Save-MeterPreview 'native-split-pass' | Out-Null
+    Send-MeterEvent 0x111 5
+    Start-Sleep -Milliseconds 300
+    foreach($id in 'long-a','Claude:long-b','short','note1','note2','note3','note4'){
+        if(![MeterWindow]::Relay($handle,"end`t$id`t`tDemo`t20")){throw 'Split preview cleanup failed'}
+    }
+    Start-Sleep -Milliseconds 150
     $full=Save-MeterPreview 'native-full'
     if($LocalHooks) {
         $worker=[Reflection.Assembly]::LoadFile((Resolve-Path "$OutDir\AiMeterWidget.Forms.exe").Path).GetType('Worker')
