@@ -114,7 +114,7 @@ static class AiLauncher {
                 if(!apply) {
                     plan=new HookPlan(Name,path,false);
                     if(!plan.Changed && AlertHelper.Installed()) return;
-                    Details=(Migrating?"이전 AI Meter 명령을 고정 경로로 옮깁니다.\n":"")+
+                    Details=(Migrating?"기존 AI Meter 명령을 최신 형식과 고정 경로로 갱신합니다.\n":"")+
                         "알림 도우미\n"+AlertHelper.Target+"\n개인 설정\n"+path+
                         (index==0?"\n"+Path.Combine(Path.GetDirectoryName(path),"config.toml")+
                             "\n\n"+String.Join(", ",CodexLauncher.Events)+"\n도구 이벤트는 선택형 질문에만 적용됩니다.\n"+

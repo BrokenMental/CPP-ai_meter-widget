@@ -36,6 +36,44 @@ function New-AlertPlan([int]$index,[bool]$remove=$false) {
 function Save-AlertPlan($plan) {$planType.GetMethod('Save',$instance).Invoke($plan,@($false))}
 function Update-Relay {$helper.GetMethod('UpdateInstalled',$static).Invoke($null,$null)}
 if((Update-Relay).ToString() -ne 'None' -or (Test-Path $relay)){throw 'Installed before consent'}
+# A pre-2.1.78 npm CLI rejects the entire configuration when StopFailure is present.
+$savedPath=$env:PATH
+$env:PATH=$Fixture+';'+$savedPath
+[IO.File]::WriteAllText("$Fixture\claude.cmd",'@exit /b 1')
+$package=New-Item -ItemType Directory "$Fixture\node_modules\@anthropic-ai\claude-code"
+$manifest=Join-Path $package.FullName 'package.json'
+function Set-ClaudeVersion([string]$version) {
+    [IO.File]::WriteAllText($manifest,(@{version=$version} | ConvertTo-Json -Compress))
+}
+Set-ClaudeVersion '2.0.35'
+$oldCommand=$planType.GetMethod('Command',$static).Invoke($null,@($relay,'--claude-hook'))
+$entry=@{type='command';shell='powershell';command=$oldCommand;timeout=4}
+$group=@{hooks=@($entry)}
+$before=@{hooks=@{Stop=@($group,$group);StopFailure=@($group)}}
+[IO.File]::WriteAllText($paths[1],($before | ConvertTo-Json -Depth 10))
+$migration=New-AlertPlan 1
+if(!$planType.GetField('Legacy',$instance).GetValue($migration)){throw 'Missed same-path Claude upgrade'}
+Save-AlertPlan $migration
+$events=([IO.File]::ReadAllText($paths[1]) | ConvertFrom-Json).hooks
+if($events.StopFailure -or @($events.psobject.Properties).Count -ne 3){throw 'Unexpected legacy Claude events'}
+foreach($event in 'UserPromptSubmit','Stop','SessionEnd'){
+    $cmd=$events.$event[0].hooks[0].command
+    if($events.$event.Count -ne 1 -or $cmd -cnotmatch '^powershell\.exe -NoProfile -NonInteractive -EncodedCommand (\S+)$' -or
+       [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($Matches[1])) -cne $oldCommand){throw "Claude command: $event"}
+}
+Set-ClaudeVersion '2.1.77'
+if($planType.GetProperty('Changed',$instance).GetValue((New-AlertPlan 1))){throw 'Early StopFailure'}
+Set-ClaudeVersion '2.1.78'
+Save-AlertPlan (New-AlertPlan 1)
+$current=[IO.File]::ReadAllText($paths[1]) | ConvertFrom-Json
+if(!$current.hooks.StopFailure){throw 'Missing StopFailure'}
+$current.hooks.Stop[0].hooks[0].timeout=9
+[IO.File]::WriteAllText($paths[1],($current | ConvertTo-Json -Depth 10))
+$blocked=$false
+try {New-AlertPlan 1 | Out-Null} catch {$blocked=$true}
+if(!$blocked){throw 'Edited Claude hook overwritten'}
+$env:PATH=$savedPath
+'Claude same-path migration, command encoding, version boundary and edited hook protection passed'
 [IO.File]::WriteAllText($paths[1],'{"other":1,"hooks":{"Stop":[{"hooks":[{"command":"other"}]}]}}')
 $target.SetValue($null,"$Fixture\old folder's\AiMeterWidget.Forms.exe")
 foreach($i in 0..3){Save-AlertPlan (New-AlertPlan $i)}

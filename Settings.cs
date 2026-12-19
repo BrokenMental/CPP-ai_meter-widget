@@ -349,7 +349,7 @@ static class Settings {
                 if(status==AiLauncher.Registration.Available || status==AiLauncher.Registration.Check || status==AiLauncher.Registration.Migrate)
                     candidates.Add(name);
                 switch(status) {
-                case AiLauncher.Registration.Migrate:Set(name,"이전 필요","Accent","알림 연결을 눌러 기존 명령을 고정 경로로 옮기세요.");break;
+                case AiLauncher.Registration.Migrate:Set(name,"이전 필요","Accent","알림 연결을 눌러 기존 명령의 형식과 경로를 갱신하세요.");break;
                 case AiLauncher.Registration.Registered:registered=true;Set(name,"등록됨","Ok","개인 설정에서 알림 명령을 찾았습니다.");break;
                 case AiLauncher.Registration.MissingCli:Set(name,"CLI 필요","Error",name+" CLI 설치와 실행 경로를 확인하세요.");break;
                 case AiLauncher.Registration.Unsupported:Set(name,"미지원","Secondary","사용량 조회만 지원합니다.");break;

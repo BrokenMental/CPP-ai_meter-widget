@@ -38,7 +38,7 @@
 | CLI | 완료 신호 | 적용 범위 |
 | --- | --- | --- |
 | [Codex](https://learn.chatgpt.com/docs/hooks) | 답변이 있는 Stop | 개인 hooks.json에 추가하고 해당 명령을 신뢰하도록 등록 |
-| [Claude Code](https://code.claude.com/docs/en/hooks) | Stop | 연결 동의 시 사용자 settings.json에 추가한다. |
+| [Claude Code](https://code.claude.com/docs/en/hooks) | Stop | 사용자 settings.json에 제출·완료·종료 훅을 추가한다. API 오류 알림은 아래 버전 조건을 따른다. |
 | [Antigravity](https://antigravity.google/docs/hooks/?tab=ide) | 주 대화의 Stop | 개인 ~/.gemini/config/hooks.json을 앱과 IDE도 공유 |
 | [GitHub Copilot CLI](https://docs.github.com/en/copilot/reference/hooks-configuration) | agentStop | COPILOT_HOME 또는 ~/.copilot 아래 hooks/ai-meter-widget.json |
 
@@ -51,7 +51,8 @@
 ## 알림 도우미 설치와 해제
 
 - **AI 작업 알림 연결**에서 동의하면 위젯 옆의 `AiMeterWidget.Forms.exe`를 `%LOCALAPPDATA%\AiMeter\hooks\AiMeterWidget.Forms.exe`에 복사한다. 이 위치는 사용자별로 고정된다. 위젯 옆 원본은 설정과 사용량 조회에도 필요하므로 실행 파일 두 개는 함께 옮긴다. 별도 설치 프로그램은 없다.
-- **이전 필요**는 이전 경로의 명령이 있다는 뜻이다. 해당 AI를 켜고 연결에 동의하면 위젯이 작성한 형식과 일치하는 명령을 바꾸고 중복을 정리한다. Codex는 새 명령의 신뢰 상태도 확인한다. 사용자가 수정한 항목과 충돌하면 덮어쓰지 않는다. 다른 PC나 Windows 계정에서는 처음 한 번 다시 연결한다.
+- **이전 필요**는 명령 형식이나 도우미 경로가 바뀌었다는 뜻이다. 해당 AI를 켜고 연결에 동의하면 위젯이 작성한 형식과 일치하는 명령을 바꾸고 중복을 정리한다. Codex는 새 명령의 신뢰 상태도 확인한다. 사용자가 수정한 항목과 충돌하면 덮어쓰지 않는다. 다른 PC나 Windows 계정에서는 처음 한 번 다시 연결한다.
+- Claude Code는 Git Bash에서도 동작하도록 명령에서 PowerShell을 직접 실행한다. [2.1.78에서 추가된 StopFailure](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#2178)는 연결 시 설치 버전을 확인해 지원하는 경우에만 새로 등록한다. 버전을 확인할 수 없으면 기존 이벤트 구성을 따른다. CLI를 업데이트한 뒤에는 **AI 작업 알림 연결**에서 변경 사항을 확인한다.
 - 위젯 시작과 설정 창 종료 때 설치된 사본보다 원본의 버전이 높으면 검증한 새 사본으로 교체한다. 파일이 잠겨 실패하면 기존 사본을 유지하고 다음 확인 때 재시도한다. 사본을 직접 삭제했다면 연결 버튼으로 다시 설치한다.
 - **전체 해제**에서 목록을 검토하고 동의하면 꺼 둔 AI까지 포함해 현재 개인 설정의 작업 알림과 설치한 사본을 제거한다. 사용량 설정, 다른 훅, 개인 설정 백업과 Codex의 기존 명령 신뢰 기록은 유지한다. 신뢰 기록만으로는 명령이 실행되지 않는다. 별도 환경 변수로 다른 프로필을 쓰는 경우 해당 프로필에서도 해제한다.
 - 위젯 폴더를 옮겼다면 선택 사항인 PowerShell 프로필의 탭 연동 스크립트 경로와 Windows 시작 등록도 따로 확인한다. 이 두 설정은 알림 도우미 설치로 바뀌지 않는다.
