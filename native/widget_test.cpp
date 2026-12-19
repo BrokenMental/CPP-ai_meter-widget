@@ -147,6 +147,46 @@ static void testFileNotifications(const wstring& root) {
     assert(RemoveDirectoryW(dir.c_str()) && RemoveDirectoryW(root.c_str()));
 }
 
+static void testAlertsDuringQuery() {
+    assert(testing && current<0 && !pending && !worker.process && codexStatuses.empty());
+    auto previous=sources[3];
+    auto plan=plans[3];
+    auto last=lastQuery;
+    auto ready=refreshReady;
+    current=3;
+    worker.process=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    assert(worker.process);
+    worker.started=GetTickCount64();
+    auto handle=worker.process;
+    auto send=[&](wstring line) {
+        COPYDATASTRUCT data{codexStatusMessage,DWORD(line.size()*sizeof(wchar_t)),line.data()};
+        assert(proc(win,WM_COPYDATA,0,LPARAM(&data)));
+        assert(current==3 && worker.process==handle && !pending && lastQuery==last);
+    };
+    readWorker();
+    send(L"submit\tbusy\ta\tDemo\t1");
+    send(L"approval\tbusy\ta\tDemo\t2");
+    assert(unreadCount()==1 && featuredTask()->waiting());
+    readWorker();
+    send(L"work\tbusy\ta\tDemo\t3");
+    assert(!unreadCount() && featuredTask()->running());
+    send(L"done\tbusy\ta\tDemo\t4");
+    assert(unreadCount()==1 && featuredTask()->event==L"done");
+    worker.bytes="time\t123\nrow\t\tmock\t63\t0\t0\t\n";
+    assert(SetEvent(handle));
+    readWorker();
+    assert(current<0 && !worker.process && !pending);
+    assert(sources[3].rows.size()==1 && sources[3].rows.front().left==63);
+    assert(unreadCount()==1 && featuredTask()->event==L"done");
+    codexStatuses.clear();
+    syncTaskClock();
+    sources[3]=previous;
+    plans[3]=plan;
+    lastQuery=last;
+    refreshReady=ready;
+    puts("Approval, resumed work and completion during pending usage read passed");
+}
+
 static void testConnectivity() {
     assert(!internetAccess(NLM_CONNECTIVITY_DISCONNECTED));
     assert(!internetAccess(NLM_CONNECTIVITY_IPV4_LOCALNETWORK));
@@ -523,6 +563,13 @@ static void testMonitorRestore() {
     preferredDisplay=savedDisplay;
     auto restored=restoreOffset({-1920,40,0,1080},displayOffset,144);
     assert(restored.x==-1848 && restored.y==88);
+    // Shift the work area origin for left and top taskbars on a reattached display.
+    for(int scale:{96,120,144,192}) {
+        auto left=restoreOffset({-1872,0,0,1080},displayOffset,scale);
+        auto top=restoreOffset({-1920,48,0,1080},displayOffset,scale);
+        assert(left.x-top.x==48 && top.y-left.y==48);
+        assert(left.x==-1872+scale/2 && top.y==48+scale/3);
+    }
     for(int scale:{144,192,120,96}) {
         proc(win,WM_DPICHANGED,MAKELONG(scale,scale),LPARAM(&r));
         assert(dpi==scale && GetWindowRect(win,&r) && r.right-r.left==px(width));
@@ -1416,6 +1463,7 @@ int main(int argc,char** argv) {
     }
     current=-1;pending=0;single=false;browsing=noSource;
     testPendingQueries();
+    testAlertsDuringQuery();
     testConnectivity();
     testing=false;
     for(auto& source:sources) source.selected=false;

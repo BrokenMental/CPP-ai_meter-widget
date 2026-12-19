@@ -129,4 +129,6 @@ Antigravity IDE도 공유 설정을 통해 이벤트를 보낼 수 있으나 실
 | 사용자 중단 | 중단됨 |
 | 세션 종료 | 목록에서 제거 |
 
-승인 대기는 다음 모델 요청이나 답변으로 전환될 때까지 표시한다. 계획 모드의 선택형 질문은 `request_user_input` 도구의 호출 전후 훅으로 구분한다. 일반 답변에 포함된 질문은 답변 완료로 표시된다. 모델이 재시도하면 작업 중으로 돌아간다. 세션을 바로 종료하는 `codex exec`에서는 백그라운드 훅이 취소돼 마지막 상태가 누락될 수 있다. [Codex 훅](https://learn.chatgpt.com/docs/hooks) · [App Server 응답 요청](https://learn.chatgpt.com/docs/app-server#toolrequestuserinput)
+명령을 승인한 뒤에도 **승인 대기**가 남을 수 있다. Codex CLI 0.179.0에서 셸 명령을 승인했을 때 위젯은 승인 순간을 알리는 별도 훅을 받지 못했다. 다음 모델 요청(`PreModelRequest`)이 오면 작업 중으로 전환되고, 답변이 먼저 오면 완료로 표시된다. 그 사이의 명령 실행 시간도 대기 시간에 포함되므로 실제 실행 시간보다 짧게 표시될 수 있다. [12초 명령 검증](../todo_logs/todo_log_2026-12-19.md#승인-후-실행과-조회-중-알림-검증)
+
+계획 모드의 선택형 질문은 `request_user_input` 도구의 호출 전후 훅으로 구분한다. 일반 답변에 포함된 질문은 답변 완료로 표시된다. 모델이 재시도하면 작업 중으로 돌아간다. 세션을 바로 종료하는 `codex exec`에서는 백그라운드 훅이 취소돼 마지막 상태가 누락될 수 있다. [Codex 훅](https://learn.chatgpt.com/docs/hooks) · [App Server 응답 요청](https://learn.chatgpt.com/docs/app-server#toolrequestuserinput)

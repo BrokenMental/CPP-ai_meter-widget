@@ -53,6 +53,33 @@ try {
         $ids+=$keys[0]
     }
     if(($ids | Sort-Object -Unique).Count -ne 3){throw 'Tab IDs collided'}
+    # A shell approval does not produce request_user_input's PostToolUse hook.
+    # No resume is inferred from elapsed time or from the command starting.
+    & $helper --select-tab $ids[2] | Out-Null
+    Start-Sleep -Milliseconds 500
+    $stamp=[DateTime]::UtcNow.ToFileTimeUtc()
+    $fields=@{session_id='approval-test';turn_id='one';cwd='C:\Fixtures\Demo'}
+    foreach($event in 'UserPromptSubmit','PermissionRequest','PostToolUse','PreModelRequest','Stop','SessionEnd'){
+        $fields.hook_event_name=$event
+        if($event -in 'PermissionRequest','PostToolUse'){$fields.tool_name='Bash'}else{$fields.Remove('tool_name')}
+        if($event -eq 'Stop'){$fields.last_assistant_message='synthetic'}
+        $stamp++
+        $line=$codexParser.Invoke($null,@([string]($fields | ConvertTo-Json -Compress),$stamp))
+        if($event -eq 'PostToolUse'){
+            if($null -ne $line){throw 'Unexpected shell tool resume'}
+            continue
+        }
+        $expected=@{UserPromptSubmit='submit';PermissionRequest='approval';PreModelRequest='work';Stop='done';SessionEnd='end'}
+        if(!$line.StartsWith($expected[$event]+"`tapproval-test`t")){throw "Unexpected state for $event"}
+        if($event -eq 'UserPromptSubmit'){$line+="`t$($ids[0])"}
+        if(![MeterWindow]::Relay($handle,$line)){throw "Rejected $event"}
+        if($event -eq 'PreModelRequest'){
+            Send-MeterEvent 0x111 100
+            if([Math]::Abs((Get-MeterHeight)-$emptyPass-34*$scale) -gt 1){throw 'Resumed task row missing'}
+        }
+    }
+    if((Get-MeterHeight) -ne $emptyPass){throw 'Approval cleanup failed'}
+    'Codex approval -> next model request -> Stop passed'
     foreach($provider in '','Claude:','Antigravity:','Copilot:'){
         & $helper --select-tab $ids[2] | Out-Null
         Start-Sleep -Milliseconds 500

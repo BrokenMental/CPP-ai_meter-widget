@@ -37,3 +37,5 @@ powershell.exe -NoProfile -File .\measure-widget.ps1
 위젯과 측정 프로세스를 계속 실행해 둔다. 절전을 유도하거나 막지 않는다. 절전 시간을 제외한 `AwakeSeconds`가 목표에 도달하면 `Completed`, 원래 위젯이 종료되면 `WidgetExited`로 끝난다. 시계상 경과 시간은 `WallSeconds`에 기록한다. 측정 중 오류가 나면 마지막으로 저장한 표본까지 `Interrupted`로 요약한다. 강제 종료 시에는 `Running`이 남을 수 있으므로 `Latest` 시각도 확인한다.
 
 출력 위치는 `bin\measurements\<시작시각>-<측정 프로세스 ID>`다. `samples.csv`에는 각 표본을 추가하고 `summary.json`에는 평균 CPU, 최대 표본 간격, 응답 없음 횟수와 자원별 시작·최소·최대·최근 값을 갱신한다. CPU는 한 코어를 100%로 두고 위젯의 누적 CPU 시간 차이를 깨어 있던 시간으로 나눈 값이다. 첫 표본은 계산에서 기준점으로 쓰인다. 전용 메모리(`PrivateKiB`)와 물리 메모리에 올라온 작업 집합(`WorkingKiB`)은 구분한다. 같은 세션의 `AiMeterWidget.Forms` 개수와 전용 메모리는 따로 기록한다. 표본 사이에 짧게 실행된 도우미나 순간적인 응답 지연은 놓칠 수 있다.
+
+완료 후 프로젝트 루트에서 `powershell.exe -NoProfile -File .\compare-measurements.ps1 -RunDir "bin\measurements\<측정 폴더명>"`을 실행한다. CSV와 요약의 PID, 표본 수, 시작·종료 시각, CPU와 자원별 범위를 대조해 JSON을 출력한다. 처음과 마지막 표본 사이에 깨어 있던 시간이 한 시간 이상이고 각 구간에 두 표본 이상 있으면 처음과 마지막 30분을 각각 집계한다. 자원별 평균은 표본의 산술평균이다. 최대 표본 간격이 길면 구간 평균 해석에 주의한다. 같은 세션에서 실행한 테스트 도우미도 합계에 들어갈 수 있다.
