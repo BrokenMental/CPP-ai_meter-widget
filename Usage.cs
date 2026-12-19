@@ -22,7 +22,7 @@ class Meter {
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture;
     static Map Parse(string json) { return new JavaScriptSerializer().Deserialize<Map>(json); }
     // Keep in sync with the stable release tag when packaging.
-    static readonly Version CurrentRelease=new Version(1,4,0);
+    static readonly Version CurrentRelease=new Version(1,5,0);
     static string Newer(string tag) {
         Version version;
         if(tag==null || tag.Length>32 || !tag.StartsWith("v") ||
