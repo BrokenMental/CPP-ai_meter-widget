@@ -1,5 +1,5 @@
 ﻿# Windows PowerShell 5.1, STA. Writes only to bin and uses synthetic readings.
-param([string]$OutDir='bin')
+param([string]$OutDir='bin',[switch]$HooksOnly)
 $ErrorActionPreference='Stop'
 $previewDir=(New-Item -ItemType Directory -Force "$PSScriptRoot\$OutDir\build\previews").FullName
 Add-Type -AssemblyName System.Windows.Forms,UIAutomationClient
@@ -22,7 +22,14 @@ foreach($provider in 'Claude Code','Antigravity','GitHub Copilot'){
     if($provider -eq 'Claude Code' -and ($saved.theme -ne 'dark' -or $saved.hooks.Stop.Count -ne 2 -or
         $saved.hooks.Stop[0].hooks[0].command -ne 'example')){throw 'Existing Claude settings changed'}
     if($provider -eq 'Antigravity' -and (!$saved.existing -or !$saved.'ai-meter-widget'.Stop)){throw 'Missing Antigravity hook'}
-    if($provider -eq 'GitHub Copilot' -and !$saved.hooks.agentStop){throw 'Missing Copilot hook'}
+    if($provider -eq 'GitHub Copilot'){
+        $events=@{userPromptSubmitted='start';agentStop='stop';sessionEnd='end'}
+        foreach($event in $events.Keys){
+            $entries=$saved.hooks.$event
+            if($entries.Count -ne 1 -or !$entries[0].exec -or $entries[0].args.Count -ne 1 -or
+               $entries[0].args[0] -cne "--copilot-$($events[$event])"){throw "Copilot hook mismatch: $event"}
+        }
+    }
 }
 $terminalState=$assembly.GetType('Worker').GetMethod('TerminalStatusLine',[Reflection.BindingFlags]'Static,NonPublic')
 function Convert-TerminalHook([string]$mode,$fields) {
@@ -35,7 +42,10 @@ $agy=@{hookEventName='Stop';conversationId='same';fullyIdle=$true;terminationRea
 $copilot=@{sessionId='same';transcriptPath='synthetic'}
 if((Convert-TerminalHook '--claude-hook' $claude) -cne "done`tClaude:same`t`tProject`t100"){throw 'Claude completion'}
 if((Convert-TerminalHook '--agy-hook' $agy) -cne "done`tAntigravity:same`t`tProject`t100"){throw 'Antigravity completion'}
-if((Convert-TerminalHook '--copilot-stop' $copilot) -cne "done`tCopilot:same`t`tProject`t100"){throw 'Copilot completion'}
+foreach($mode in 'start','stop','end'){
+    $state=@{start='submit';stop='done';end='end'}[$mode]
+    if((Convert-TerminalHook "--copilot-$mode" $copilot) -cne "$state`tCopilot:same`t`tProject`t100"){throw "Copilot status: $mode"}
+}
 $agy.fullyIdle=$false
 if($null -ne (Convert-TerminalHook '--agy-hook' $agy)){throw 'Antigravity background activity'}
 $agy.fullyIdle=$true
@@ -63,6 +73,7 @@ $hookInput['hook_event_name']='PostModelRequest'
 $hookInput['status']='failed'
 $hookInput['error']='synthetic error details'
 if((Convert-HookInput $hookInput 125) -cne "error`tsession-a`tturn-a`tProject`t125"){throw 'Codex error hook projection'}
+if($HooksOnly){'Hook registration and event parsing passed';return}
 $type=$assembly.GetType('Widget')
 $w=[Activator]::CreateInstance($type,$true)
 $flags=[Reflection.BindingFlags]'Instance,NonPublic'
