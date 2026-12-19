@@ -1,11 +1,12 @@
 # Windows PowerShell. Sample the live widget without sending messages or changing power policy.
 param([ValidateRange(1,604800)][int]$Seconds=14400,
-      [ValidateRange(1,3600)][int]$Interval=30)
+      [ValidateRange(1,3600)][int]$Interval=30,
+      [string]$WidgetPath="$PSScriptRoot\bin\AiMeterWidget.exe")
 $ErrorActionPreference='Stop'
-$exe=(Resolve-Path -LiteralPath "$PSScriptRoot\bin\AiMeterWidget.exe").Path
+$exe=(Resolve-Path -LiteralPath $WidgetPath).ProviderPath
 $session=[Diagnostics.Process]::GetCurrentProcess().SessionId
 $widgets=@(Get-Process -Name AiMeterWidget | Where-Object {$_.SessionId -eq $session -and $_.Path -eq $exe})
-if($widgets.Count -ne 1){throw 'Expected one running widget in bin in this session.'}
+if($widgets.Count -ne 1){throw 'Expected one running widget at the specified path in this session.'}
 $widget=$widgets[0]
 $run=Join-Path $PSScriptRoot ('bin\measurements\'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+$PID)
 [void](New-Item -ItemType Directory -Path $run)

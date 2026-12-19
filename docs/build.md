@@ -28,7 +28,7 @@ powershell.exe -NoProfile -STA -File .\test-alerts.ps1
 
 ## 실행 중인 위젯의 리소스 측정
 
-현재 Windows 세션에서 이 프로젝트의 `bin\AiMeterWidget.exe`가 하나만 실행 중일 때 프로젝트 루트에서 다음 명령을 실행한다. 기본값은 4시간 동안 30초 간격이다. 짧게 점검하려면 `-Seconds 5 -Interval 2`를 덧붙인다.
+프로젝트 루트에서 다음 명령을 실행한다. 기본 대상은 `bin\AiMeterWidget.exe`다. 다른 위치에서 실행 중인 설치본은 `-WidgetPath "C:\Apps\AI Meter\AiMeterWidget.exe"`처럼 실제 실행 파일 경로를 지정한다. 현재 Windows 세션에서 해당 경로로 실행 중인 위젯이 하나여야 한다. 기본값은 4시간 동안 30초 간격이다. 짧게 점검하려면 `-Seconds 5 -Interval 2`를 덧붙인다.
 
 ```powershell
 powershell.exe -NoProfile -File .\measure-widget.ps1
