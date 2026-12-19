@@ -12,9 +12,28 @@
 .\bin\AiMeterWidget.exe
 ~~~
 
-빌드 시 파서, 네이티브 조회 일정, 데이터 처리, 레이아웃과 툴팁 테스트를 실행한다. 빌드 후 별도 테스트 창에서 표시 전환, 트레이 복원과 설정 전달을 점검하려면 Windows PowerShell에서 다음 명령을 실행한다. 첫 명령은 네이티브, 둘째는 기존 버전 테스트다. 예제 수치를 사용하며 두 화면의 PNG를 bin\build\previews에 덮어써서 보관한다.
+알림 도우미를 변경할 때 `AlertHelper.cs`의 `AssemblyVersion`을 올린다. 정식 릴리스 사이에는 마지막 자리만 올린다. 배포할 때 `Usage.cs`의 릴리스 비교용 버전도 따로 확인한다. 동일하거나 오래된 버전은 설치된 실행 파일을 교체하지 않는다.
+
+빌드 시 파서, 네이티브 조회 일정, 데이터 처리, 레이아웃과 툴팁 테스트를 실행한다. 아래 세 번째 명령은 `bin\build` 아래 임시 개인 설정에서 도우미 설치, 경로 이전, 충돌 복구와 해제를 검사한다. Codex CLI가 설치된 경우 `-CodexCli`를 추가하면 임시 `CODEX_HOME`에서 명령 신뢰 등록도 검사한다. 빌드 후 별도 테스트 창에서 표시 전환, 트레이 복원과 설정 전달을 점검하려면 Windows PowerShell에서 다음 명령을 실행한다. 첫 명령은 네이티브, 둘째는 기존 버전 테스트다. 예제 수치를 사용하며 두 화면의 PNG를 bin\build\previews에 덮어써서 보관한다.
 
 ~~~powershell
 powershell.exe -NoProfile -STA -File .\test-native.ps1
 powershell.exe -NoProfile -STA -File .\test-widget.ps1
+powershell.exe -NoProfile -STA -File .\test-alerts.ps1
 ~~~
+
+실제 Windows Terminal 탭과 위젯 사이의 연결을 확인하려면 `powershell.exe -NoProfile -STA -File .\test-native.ps1 -TerminalTabs`를 실행한다. 별도 창에 테스트 탭 3개가 열려 자동으로 전환되는 동안 다른 창에 포커스를 주지 않는다. 모의 CLI가 얻은 탭 ID로 제출한 뒤 Codex·Claude Code·Antigravity·GitHub Copilot 형식의 모의 완료 응답을 `Worker.cs`의 파서에 전달한다. 완료 응답에 탭 ID가 없어도 제출 탭을 찾아 미확인이 2건에서 1건, 0건으로 줄어야 한다. 실서비스에 질문을 보내지 않는다.
+
+`powershell.exe -NoProfile -File .\test-soak.ps1 -Seconds 120 -Rounds 1200`은 별도 모의 위젯을 띄워 대기 구간과 두 번의 보기 전환 구간을 측정한다. 3회마다 절전과 복귀 메시지를 보내며 PC의 실제 전원 상태는 바꾸지 않는다. 두 테스트는 미리 보기 창을 공유하므로 한 번에 하나씩 실행한다.
+
+## 실행 중인 위젯의 리소스 측정
+
+현재 Windows 세션에서 이 프로젝트의 `bin\AiMeterWidget.exe`가 하나만 실행 중일 때 프로젝트 루트에서 다음 명령을 실행한다. 기본값은 4시간 동안 30초 간격이다. 짧게 점검하려면 `-Seconds 5 -Interval 2`를 덧붙인다.
+
+```powershell
+powershell.exe -NoProfile -File .\measure-widget.ps1
+```
+
+위젯과 측정 프로세스를 계속 실행해 둔다. 절전을 유도하거나 막지 않는다. 절전 시간을 제외한 `AwakeSeconds`가 목표에 도달하면 `Completed`, 원래 위젯이 종료되면 `WidgetExited`로 끝난다. 시계상 경과 시간은 `WallSeconds`에 기록한다. 측정 중 오류가 나면 마지막으로 저장한 표본까지 `Interrupted`로 요약한다. 강제 종료 시에는 `Running`이 남을 수 있으므로 `Latest` 시각도 확인한다.
+
+출력 위치는 `bin\measurements\<시작시각>-<측정 프로세스 ID>`다. `samples.csv`에는 각 표본을 추가하고 `summary.json`에는 평균 CPU, 최대 표본 간격, 응답 없음 횟수와 자원별 시작·최소·최대·최근 값을 갱신한다. CPU는 한 코어를 100%로 두고 위젯의 누적 CPU 시간 차이를 깨어 있던 시간으로 나눈 값이다. 첫 표본은 계산에서 기준점으로 쓰인다. 전용 메모리(`PrivateKiB`)와 물리 메모리에 올라온 작업 집합(`WorkingKiB`)은 구분한다. 같은 세션의 `AiMeterWidget.Forms` 개수와 전용 메모리는 따로 기록한다. 표본 사이에 짧게 실행된 도우미나 순간적인 응답 지연은 놓칠 수 있다.

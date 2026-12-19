@@ -824,8 +824,20 @@ int main(int argc,char** argv) {
     assert(availableRelease.empty());
     acceptRelease(L"v3.0.0");
     auto releaseMenu=widgetMenu();
-    assert(GetMenuState(releaseMenu,ReleasePage,MF_BYCOMMAND)!=UINT(-1) && !updateBalloon);
+    assert(GetMenuState(releaseMenu,ReleasePage,MF_BYCOMMAND)!=UINT(-1) && activeNotice==Notice::None);
     DestroyMenu(releaseMenu);
+    acceptRegistration(std::string("\1\2",2));
+    assert(alertsConnected && helperError==2);
+    auto failedMenu=widgetMenu();
+    wchar_t label[80]{};
+    GetMenuStringW(failedMenu,Settings,label,80,MF_BYCOMMAND);
+    assert(wstring(label).find(L"업데이트 실패")!=wstring::npos);
+    DestroyMenu(failedMenu);
+    acceptRegistration(std::string("\0\2",2));
+    assert(!alertsConnected && helperError==2);
+    acceptRegistration(std::string("\0",1));
+    assert(!alertsConnected && !helperError);
+    printf("Relay update failure, registration independence and recovery passed\n");
     availableRelease.clear();
     for(int i=0;i<6;++i) {
         CodexStatus item;

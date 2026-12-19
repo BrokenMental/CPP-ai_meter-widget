@@ -2,6 +2,24 @@
 if(!$TerminalTabs -or !$handle){throw 'Run test-native.ps1 -TerminalTabs'}
 $root=(New-Item -ItemType Directory (Join-Path $previewDir ([guid]::NewGuid().ToString('N')))).FullName
 $helper=(Resolve-Path "$OutDir\AiMeterWidget.Forms.exe").Path
+# Parse synthetic payloads with the production relay, preserving the submit event's real tab ID.
+$workerType=[Reflection.Assembly]::LoadFile($helper).GetType('Worker')
+$methodFlags=[Reflection.BindingFlags]'Static,NonPublic'
+$codexParser=$workerType.GetMethod('CodexStatusLine',$methodFlags)
+$cliParser=$workerType.GetMethod('TerminalStatusLine',$methodFlags)
+function Get-TestCompletion([string]$provider,[string]$session,[long]$stamp) {
+    $fields=@{cwd='C:\Fixtures\Demo'}
+    switch($provider){
+        '' {$fields.hook_event_name='Stop';$fields.session_id=$session;$fields.turn_id='t1';$fields.last_assistant_message='synthetic'}
+        'Claude:' {$mode='--claude-hook';$fields.hook_event_name='Stop';$fields.session_id=$session}
+        'Antigravity:' {$mode='--agy-hook';$fields.hookEventName='Stop';$fields.conversationId=$session;$fields.fullyIdle=$true}
+        'Copilot:' {$mode='--copilot-stop';$fields.sessionId=$session}
+        default {throw 'Unexpected test provider'}
+    }
+    $json=[string]($fields | ConvertTo-Json -Compress)
+    if(!$provider){return $codexParser.Invoke($null,@($json,$stamp))}
+    return $cliParser.Invoke($null,@($mode,$json,$stamp))
+}
 Copy-Item $helper,"$OutDir\codex-terminal.ps1" -Destination $root
 foreach($name in 'codex','claude','agy','copilot'){
     '$env:AIMETER_TAB' | Set-Content "$root\$name.ps1" -Encoding Ascii
@@ -42,7 +60,9 @@ try {
             $key=$provider+"demo-$index"
             $time=[DateTime]::UtcNow.ToFileTimeUtc()
             if(![MeterWindow]::Relay($handle,"submit`t$key`tt1`tDemo`t$time`t$($ids[$index])")){throw 'Submit failed'}
-            if(![MeterWindow]::Relay($handle,"done`t$key`tt1`tDemo`t$($time+1)")){throw 'Completion failed'}
+            $completion=Get-TestCompletion $provider "demo-$index" ($time+1)
+            if(!$completion.StartsWith("done`t$key`t")){throw "Wrong completion identity: $provider"}
+            if(![MeterWindow]::Relay($handle,$completion)){throw 'Completion failed'}
         }
         Start-Sleep -Milliseconds 750
         foreach($count in 2,1,0){
@@ -56,5 +76,5 @@ try {
             if(![MeterWindow]::Relay($handle,"end`t$key`t`tDemo`t$([DateTime]::UtcNow.ToFileTimeUtc())")){throw 'End failed'}
         }
     }
-    'Three real tabs, four simulated providers, 2 -> 1 -> 0 unread passed'
+    'Three real tabs, four synthetic provider payloads via Worker parsers, 2 -> 1 -> 0 unread passed'
 } finally {New-Item -ItemType File "$root\done" -Force | Out-Null}

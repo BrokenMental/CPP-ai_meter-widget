@@ -921,6 +921,7 @@ constexpr int metricStart=106;
 // Tray dots use a copy of the small icon. The class icon is shared and never modified.
 enum class Signal {None,Connected,Done,Waiting,Error};
 bool alertsConnected=false;
+unsigned helperError=0;
 constexpr int fullIntensity=16;
 int widgetLevel=0,trayLevel=0;
 bool pulseTimerArmed=false,animateAlerts=true;
@@ -1000,6 +1001,7 @@ void syncIndicator() {
     wstring title=L"AI Meter Widget";
     if(count) title+=L" · AI 미확인 "+to_wstring(count)+L"건";
     else if(alertsConnected) title+=L" · 작업 알림 연결됨";
+    if(helperError) title+=L" · 도우미 업데이트 실패";
     if(signal==lastSignal && trayLevel==lastTrayLevel && title==tray.szTip) return;
     bool changed=signal!=lastSignal || title!=tray.szTip;
     if(signal!=lastSignal) releaseTrayFrames();
@@ -2045,6 +2047,7 @@ void settingsChanged(const wstring& command) {
         syncMemory();layout();deferSave();return;
     }
     if(readPulseOption(command)) {refreshPulse();deferSave();return;}
+    if(command==L"alerts=disconnected") {reportRegistration(false,false);return;}
     if(command==L"alerts=connected") {reportRegistration(true,true);return;}
     if(command==L"sound=on" || command==L"sound=off") {
         if(command==L"sound=on") codexOptions|=AlertSound;
@@ -2198,6 +2201,7 @@ void openSettings(bool connect=false) {
     }
     auto args=L"--settings "+to_wstring(GetCurrentProcessId())+L" "+to_wstring(INT_PTR(win))+L" --native";
     if(connect) args+=L" --connect-ai";
+    if(helperError) args+=L" helperError="+to_wstring(helperError);
     args+=L" transparency="+to_wstring(transparency);
     args+=L" ";args+=memoryKeys[int(memoryScope)];
     args+=L" memoryLevels="+formatLevels(memoryLevels)+L" memoryDefaults="+formatLevels(defaultLevels);
@@ -2245,7 +2249,7 @@ void setPassThrough(bool enabled) {
 }
 HMENU widgetMenu() {
     auto menu=CreatePopupMenu();
-    AppendMenuW(menu,MF_STRING,Settings,L"설정");
+    AppendMenuW(menu,MF_STRING,Settings,helperError?L"설정 · 알림 도우미 업데이트 실패":L"설정");
     AppendMenuW(menu,MF_STRING|(clickThrough()?MF_CHECKED:MF_UNCHECKED),TogglePassThrough,L"클릭 투과 모드");
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     AppendMenuW(menu,MF_STRING|(canRefresh()?MF_ENABLED:MF_GRAYED),Refresh,L"새로 고침");
@@ -2493,11 +2497,12 @@ constexpr UINT checkTerminalFocus=WM_APP+4;
 HWINEVENTHOOK foregroundHook=nullptr,titleHook=nullptr;
 wstring balloonSession;
 ULONGLONG balloonStarted=0;
-bool resetBalloon=false,updateBalloon=false;
+enum class Notice {None, Reset, Release, Helper};
+Notice activeNotice=Notice::None;
 bool balloonBusy() {
-    return (updateBalloon || resetBalloon || !balloonSession.empty()) && GetTickCount64()-balloonStarted<30000;
+    return (activeNotice!=Notice::None || !balloonSession.empty()) && GetTickCount64()-balloonStarted<30000;
 }
-bool showNotice(const wchar_t* title,const wstring& message,bool release) {
+bool showNotice(const wchar_t* title,const wstring& message,Notice kind) {
     QUERY_USER_NOTIFICATION_STATE state;
     if(balloonBusy() || FAILED(SHQueryUserNotificationState(&state)) || state!=QUNS_ACCEPTS_NOTIFICATIONS) return false;
     auto notice=tray;
@@ -2508,13 +2513,12 @@ bool showNotice(const wchar_t* title,const wstring& message,bool release) {
     notice.szInfo[std::size(notice.szInfo)-1]=0;
     if(!Shell_NotifyIconW(NIM_MODIFY,&notice)) return false;
     balloonSession.clear();
-    resetBalloon=!release;
-    updateBalloon=release;
+    activeNotice=kind;
     balloonStarted=GetTickCount64();
     return true;
 }
 bool showResetNotice(const wstring& message) {
-    return showNotice(L"한도 초기화 예정 시각 도달",message,false);
+    return showNotice(L"한도 초기화 예정 시각 도달",message,Notice::Reset);
 }
 void acceptRelease(wstring result) {
     bool fresh=result.find(L"+")==0;
@@ -2523,7 +2527,17 @@ void acceptRelease(wstring result) {
        result.find_first_not_of(L"0123456789.",1)!=wstring::npos) return;
     availableRelease=result;
     if(fresh && !schedule.paused())
-        showNotice(L"AI Meter Widget 새 버전",result+L" 출시 · 클릭하여 GitHub에서 확인",true);
+        showNotice(L"AI Meter Widget 새 버전",result+L" 출시 · 클릭하여 GitHub에서 확인",Notice::Release);
+}
+// A normal probe sends one registration byte. An optional second byte describes an update failure.
+void acceptRegistration(const std::string& result) {
+    if(result.empty() || result.size()>2 || (result[0]!=0 && result[0]!=1)) return;
+    auto previous=helperError;
+    helperError=result.size()==2?static_cast<unsigned char>(result[1]):0;
+    reportRegistration(result[0]==1,false);
+    if(helperError && helperError!=previous && tray.hWnd && !testing && !schedule.paused())
+        showNotice(L"작업 알림 도우미 업데이트 실패",
+            L"클릭하여 설정에서 원인과 해결 방법을 확인하세요. 설정을 닫으면 다시 시도합니다.",Notice::Helper);
 }
 void openRelease() {
     if(!availableRelease.empty())
@@ -2654,8 +2668,7 @@ void updateCodexAlerts(const CodexStatus* alert) {
     auto session=alert->session;
     if(Shell_NotifyIconW(NIM_MODIFY,&notice)) {
         balloonSession=session;
-        updateBalloon=false;
-        resetBalloon=false;
+        activeNotice=Notice::None;
         balloonStarted=GetTickCount64();
     }
 }
@@ -2914,13 +2927,12 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case Tray:
         if(lp==WM_LBUTTONUP) restore();
         else if(lp==WM_RBUTTONUP) popup(true);
-        else if(lp==NIN_BALLOONUSERCLICK && updateBalloon) {
-            updateBalloon=false;
-            openRelease();
-        }
-        else if(lp==NIN_BALLOONUSERCLICK && resetBalloon) {
-            resetBalloon=false;
-            UsagePanel::open();
+        else if(lp==NIN_BALLOONUSERCLICK && activeNotice!=Notice::None) {
+            auto kind=activeNotice;
+            activeNotice=Notice::None;
+            if(kind==Notice::Release) openRelease();
+            else if(kind==Notice::Helper) openSettings();
+            else UsagePanel::open();
         }
         else if(lp==NIN_BALLOONUSERCLICK && !balloonSession.empty()) {
             auto session=balloonSession;
@@ -2928,7 +2940,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             selectSession(session);
         }
         else if(lp==NIN_BALLOONHIDE || lp==NIN_BALLOONTIMEOUT) {
-            balloonSession.clear();resetBalloon=updateBalloon=false;
+            balloonSession.clear();activeNotice=Notice::None;
         }
         return 0;
     case WM_ENDSESSION:
@@ -3057,8 +3069,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
         if(result==WAIT_FAILED) break;
         if(result<count) {
             if(result==registrationIndex) {
-                if(registration.collect() && registration.bytes.size()==1)
-                    reportRegistration(registration.bytes[0]==1,false);
+                if(registration.collect()) acceptRegistration(registration.bytes);
                 registration.close();
             } else if(result==updateIndex) {
                 if(update.collect()) acceptRelease(decodeUtf8(update.bytes));

@@ -236,6 +236,8 @@ static class Settings {
         readonly TextBlock hint;
         readonly FrameworkElement main,review,notice;
         readonly StackPanel list;
+        AlertHelper.Problem updateProblem;
+        AiLauncher.Removal removal;
         bool busy;
         AiLauncher.Request[] pending;
         static void AddDuration(Window dialog,string[] args,string name,string key) {
@@ -264,6 +266,9 @@ static class Settings {
             notice=(FrameworkElement)dialog.FindName("RestartNotice");
             connect=(Button)dialog.FindName("ConnectAi");
             hint=(TextBlock)dialog.FindName("AlertHint");
+            const string prefix="helperError=";
+            string problem=args.FirstOrDefault(s=>s.StartsWith(prefix,StringComparison.Ordinal));
+            if(problem!=null) Enum.TryParse(problem.Substring(prefix.Length),out updateProblem);
             main=(FrameworkElement)dialog.FindName("MainPage");
             review=(FrameworkElement)dialog.FindName("Consent");
             approve=(Button)dialog.FindName("Approve");
@@ -290,7 +295,8 @@ static class Settings {
             sound.Checked+=changeSound;
             sound.Unchecked+=changeSound;
             connect.Click+=delegate {Begin();};
-            approve.Click+=delegate {Run(true);};
+            ((Button)dialog.FindName("DisconnectAi")).Click+=delegate {ReviewRemoval();};
+            approve.Click+=delegate {if(removal!=null) Remove();else Run(true);};
             decline.Click+=delegate {Cancel();};
             ((StackPanel)dialog.FindName("ConsentHeader")).MouseLeftButtonDown+=delegate {dialog.DragMove();};
             dialog.PreviewKeyDown+=delegate(object sender,System.Windows.Input.KeyEventArgs e) {
@@ -304,6 +310,8 @@ static class Settings {
                     return IntPtr.Zero;
                 });
             };
+            if(updateProblem!=AlertHelper.Problem.None)
+                dialog.ContentRendered+=delegate {hint.BringIntoView();};
             if(args.Contains("--connect-ai")) dialog.ContentRendered+=delegate {if(pending==null) Begin();};
         }
         public void AddRow(Grid row,CheckBox item,string name) {
@@ -338,9 +346,10 @@ static class Settings {
                     continue;
                 }
                 var status=AiLauncher.Status(name);
-                if(status==AiLauncher.Registration.Available || status==AiLauncher.Registration.Check)
+                if(status==AiLauncher.Registration.Available || status==AiLauncher.Registration.Check || status==AiLauncher.Registration.Migrate)
                     candidates.Add(name);
                 switch(status) {
+                case AiLauncher.Registration.Migrate:Set(name,"이전 필요","Accent","알림 연결을 눌러 기존 명령을 고정 경로로 옮기세요.");break;
                 case AiLauncher.Registration.Registered:registered=true;Set(name,"등록됨","Ok","개인 설정에서 알림 명령을 찾았습니다.");break;
                 case AiLauncher.Registration.MissingCli:Set(name,"CLI 필요","Error",name+" CLI 설치와 실행 경로를 확인하세요.");break;
                 case AiLauncher.Registration.Unsupported:Set(name,"미지원","Secondary","사용량 조회만 지원합니다.");break;
@@ -350,7 +359,14 @@ static class Settings {
             }
             notice.Visibility=registered?Visibility.Visible:Visibility.Collapsed;
             connect.IsEnabled=candidates.Count>0;
-            hint.Text=connect.IsEnabled?"켜 둔 AI 중 아직 연결하지 않은 항목을 함께 연결합니다.":
+            var errors=results.Values.Where(r=>r.Error!=null && enabled.Contains(r.Name))
+                .Select(r=>r.Name+" · "+r.Error).ToList();
+            if(errors.Count>0) errors.Add("문제를 해결한 뒤 AI 작업 알림 연결을 다시 누르세요.");
+            if(updateProblem!=AlertHelper.Problem.None)
+                errors.Add("알림 도우미 업데이트 실패 · "+AlertHelper.Advice(updateProblem)+
+                    " 설정을 닫으면 다시 시도합니다.\n"+AlertHelper.Target);
+            hint.SetResourceReference(TextBlock.ForegroundProperty,errors.Count>0?"MeterError":"MeterSecondary");
+            hint.Text=errors.Count>0?String.Join("\n",errors):connect.IsEnabled?"알림 연결을 누르면 도우미 설치와 기존 연결 이전을 검토합니다.":
                 registered?"위젯 하단에서 작업 상태를 확인하세요.":
                 enabled.Any(AiLauncher.Supports)?"알림을 받으려면 해당 CLI를 설치한 뒤 설정을 다시 여세요.":"아래에서 알림을 지원하는 AI를 켜세요.";
         }
@@ -362,7 +378,34 @@ static class Settings {
                 .Select(n=>new AiLauncher.Request(n)).ToArray();
             Run(false);
         }
+        void ReviewRemoval() {
+            if(busy || review.IsVisible) return;
+            try {
+                var preview=new AiLauncher.Removal();
+                if(preview.Items.Count==0) {hint.Text="해제할 작업 알림이 없습니다.";return;}
+                removal=preview;
+                list.Children.Clear();
+                foreach(var item in removal.Items)
+                    list.Children.Add(new TextBlock {Text=item,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,8)});
+                approve.Content="알림 전체 해제";
+                ShowReview(true);
+            } catch(Exception ex) {hint.Text="해제 전 설정을 확인하세요. "+ex.Message;}
+        }
+        void Remove() {
+            try {
+                removal.Apply();
+                updateProblem=AlertHelper.Problem.None;
+                results.Clear();
+                ReturnToList();
+                Emit("alerts=disconnected");
+                hint.Text="작업 알림을 해제했습니다. AI 세션을 다시 시작하세요.";
+            } catch(Exception ex) {
+                ReturnToList();
+                hint.Text="해제 실패 · "+ex.Message;
+            }
+        }
         void ReturnToList() {
+            removal=null;
             review.Visibility=Visibility.Collapsed;
             main.Visibility=Visibility.Visible;
             main.IsEnabled=true;
@@ -370,8 +413,11 @@ static class Settings {
             ((FrameworkElement)window.FindName("SourceList")).BringIntoView();
         }
         void Cancel() {
+            if(removal==null && pending!=null)
+                foreach(var request in pending.Where(r=>r.Details!=null)) results.Remove(request.Name);
             ReturnToList();
-            hint.Text="연결을 취소했습니다. 개인 설정은 변경되지 않았습니다.";
+            if(updateProblem==AlertHelper.Problem.None && !results.Values.Any(r=>r.Error!=null))
+                hint.Text="취소했습니다. 개인 설정은 변경되지 않았습니다.";
             connect.Focus();
         }
         async void Run(bool apply) {
@@ -387,6 +433,7 @@ static class Settings {
                     Set(request.Name,apply?"연결 중":"확인 중","Accent",hint.Text);
                     await System.Threading.Tasks.Task.Run(()=>request.Run(apply));
                     if(!window.IsVisible) return;
+                    if(apply && request.Error==null) updateProblem=AlertHelper.Problem.None;
                     results[request.Name]=request;
                 }
             } finally {busy=false;main.IsEnabled=true;}
@@ -404,12 +451,15 @@ static class Settings {
             }
             var changes=pending.Where(r=>r.Details!=null && r.Error==null).ToArray();
             int failed=pending.Count(r=>r.Error!=null);
-            if(apply || changes.Length==0) return;
+            if(apply || changes.Length==0) {
+                if(failed>0) hint.BringIntoView();
+                return;
+            }
             list.Children.Clear();
             foreach(var r in changes) {
                 var detail=new TextBlock {Text=r.Details,TextWrapping=TextWrapping.Wrap,FontSize=12,Margin=new Thickness(0,8,0,0)};
                 var entry=new StackPanel();
-                entry.Children.Add(new TextBlock {Text=r.Name,FontWeight=FontWeights.SemiBold,FontSize=14});
+                entry.Children.Add(new TextBlock {Text=r.Name+(r.Migrating?" · 경로 이전":""),FontWeight=FontWeights.SemiBold,FontSize=14});
                 entry.Children.Add(new TextBlock {Text=r.Name=="Codex"?"이벤트 9개 등록 및 도우미 명령 신뢰":
                     r.Name=="Antigravity"?"앱과 IDE가 공유하는 설정에 등록":"개인 CLI 설정에 알림 명령 등록",
                     Margin=new Thickness(0,3,0,6),FontSize=12,TextWrapping=TextWrapping.Wrap});
@@ -419,6 +469,14 @@ static class Settings {
             }
             if(failed>0) list.Children.Add(new TextBlock {Text="연결 불가  ·  "+String.Join(", ",pending.Where(r=>r.Error!=null).Select(r=>r.Name)),TextWrapping=TextWrapping.Wrap});
             approve.Content=changes.Length+"개 AI 연결 동의";
+            ShowReview(false);
+        }
+        void ShowReview(bool removing) {
+            ((TextBlock)window.FindName("ReviewTitle")).Text=removing?"작업 알림을 모두 해제할까요?":"작업 알림을 연결할까요?";
+            ((TextBlock)window.FindName("ReviewSummary")).Text=removing?
+                "꺼 둔 AI도 포함해 아래 개인 설정에서 AI Meter 명령을 제거하고 설치한 도우미를 삭제합니다. 사용량 설정과 Codex의 명령 신뢰 기록은 유지됩니다.":
+                "이 PC의 모든 로컬 프로젝트에 적용됩니다. 사용자 폴더에 도우미를 설치하고 기존 알림 명령을 새 경로로 옮깁니다. 새 위젯을 실행하면 도우미도 자동으로 업데이트됩니다.";
+            ((FrameworkElement)window.FindName("ConnectionInfo")).Visibility=removing?Visibility.Collapsed:Visibility.Visible;
             review.MaxHeight=Math.Max(240,main.ActualHeight-10);
             main.Visibility=Visibility.Hidden;
             review.Visibility=Visibility.Visible;
