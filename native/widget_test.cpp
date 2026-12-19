@@ -808,7 +808,60 @@ static void testNodeProcesses(char** ids) {
     assert(nodeCache.items.empty());
     puts("Node process classification and working sets passed (two scans, four fixtures)");
 }
+// Compare periodic updates with a freshly drawn footer at each display scale.
+static void testRowRefresh() {
+    testing=true;
+    sample();
+    auto dc=GetDC(nullptr);
+    win=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
+        0,0,100,100,nullptr,nullptr,nullptr,nullptr);
+    assert(win);
+    makeFonts();
+    memoryScope=MemoryScope::Widget;
+    memoryDelay=0;
+    hover={-1,-1};
+    for(int scale:{96,120,144,192}) for(int count:{1,2,3}) for(bool compact:{false,true}) {
+        changeScale(scale);
+        view=compact?Mini:Full;
+        SetWindowLongPtrW(win,GWL_EXSTYLE,WS_EX_LAYERED|WS_EX_TOOLWINDOW|(compact?WS_EX_TRANSPARENT:0));
+        codexStatuses.assign(count,{L"row",L"a",L"Demo",L"done",133456789000000000,true,L"",GetTickCount64()});
+        layout();
+        assert(compactMini==compact && dpi==scale);
+        buffer.init(dc);
+        widgetLevel=0;
+        memory={90*MiB,32*GiB};
+        paintAll();
+        RECT full{0,0,buffer.w,buffer.h};
+        present(full);
+        assert(!useRegion && frame.pixels);
+        ValidateRect(win,nullptr);
+        assert(canRefreshRow());
+        auto snapshot=[](int y,int bottom) {
+            return vector<DWORD>(frame.pixels+px(y)*buffer.w,frame.pixels+px(bottom)*buffer.w);
+        };
+        auto top=height-footer;
+        auto before=snapshot(0,top);
+        auto initialTask=snapshot(top,top+taskHeight);
+        auto initialMemory=snapshot(memoryTop(),height);
+        codexStatuses.front().received=GetTickCount64();
+        refreshPulse();
+        assert(widgetLevel==fullIntensity);
+        auto updated=snapshot(top,top+taskHeight);
+        assert(updated!=initialTask && initialMemory==snapshot(memoryTop(),height));
+        proc(win,WM_TIMER,MemoryTimer,0);
+        auto next=snapshot(memoryTop(),height);
+        assert(next!=initialMemory && before==snapshot(0,top));
+        paintAll();
+        assert(frame.copy(buffer.dc,full));
+        assert(updated==snapshot(top,top+taskHeight) && next==snapshot(memoryTop(),height));
+    }
+    frame.reset();buffer.reset();ReleaseDC(nullptr,dc);
+    for(auto& f:fonts) {DeleteObject(f);f=nullptr;}
+    DestroyWindow(win);win=nullptr;
+    puts("Task and memory row pixels match full rendering at four DPI scales");
+}
 int main(int argc,char** argv) {
+    if(argc==2 && !strcmp(argv[1],"--rows")) {testRowRefresh();return 0;}
     if(argc==3 && !strcmp(argv[1],"--read")) {
         if(!strcmp(argv[2],"snapshot")) {puts("error\tno new snapshot");return 0;}
         int left=!strcmp(argv[2],"Claude Code")?71:!strcmp(argv[2],"Custom")?82:63;
@@ -1652,7 +1705,8 @@ int main(int argc,char** argv) {
     puts("All seven memory series and three time ranges passed");
     buffer.reset();
     ReleaseDC(nullptr,dc);
-    for(auto f:fonts) DeleteObject(f);
+    for(auto& f:fonts) {DeleteObject(f);f=nullptr;}
     DestroyWindow(win);
     puts("Widget layout and tooltip tests passed");
+    testRowRefresh();
 }

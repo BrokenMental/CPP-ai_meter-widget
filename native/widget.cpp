@@ -924,6 +924,9 @@ bool alertsConnected=false;
 unsigned helperError=0;
 constexpr int fullIntensity=16;
 int widgetLevel=0,trayLevel=0;
+int paintedLongCount=0;
+int stackIntensity(int level) {return 1+level*5/fullIntensity;}
+void refreshTaskRow();
 bool pulseTimerArmed=false,animateAlerts=true;
 std::optional<ULONGLONG> connectedAt;
 COLORREF blend(COLORREF from,COLORREF to,int level) {
@@ -1034,10 +1037,12 @@ void refreshPulse() {
         trayFrame=frame(trayPulse);
     }
     if(widgetLevel!=widgetFrame.level) {
+        int previous=widgetLevel;
         widgetLevel=widgetFrame.level;
-        if(win && !schedule.hidden && task) {
-            RECT row{0,px(height-footer),px(width),px(height-footer+taskHeight)};
-            InvalidateRect(win,&row,FALSE);
+        if(win && !schedule.hidden && unread && taskList==TaskList::Closed) {
+            // Stacked and split cards use only six distinct background shades.
+            if((unreadCount()==1 && !paintedLongCount) ||
+               stackIntensity(previous)!=stackIntensity(widgetLevel)) refreshTaskRow();
         }
     }
     trayLevel=trayFrame.level;
@@ -1209,7 +1214,6 @@ void paintStack(int y,int count,COLORREF face,COLORREF accent,int right=0) {
     drawPixels(10,y,w,h,pixels);
 }
 int taskDivider() {return width/2;}
-int paintedLongCount=0;
 void paintTaskCount(int from,int to,int y,int count,const wchar_t* title,
                     COLORREF badge,COLORREF background,COLORREF ink) {
     int span=count<10?20:26;
@@ -1227,7 +1231,7 @@ void paintSplitTasks(int y,const TaskSummary& summary,int count,ULONGLONG now) {
     int mid=taskDivider(),end=mid-5;
     bool expanded=taskList!=TaskList::Closed;
     auto accent=count?signalColor(currentSignal()):p.muted;
-    auto face=count && !expanded?blend(p.card,accent,1+widgetLevel*5/fullIntensity):p.card;
+    auto face=count && !expanded?blend(p.card,accent,stackIntensity(widgetLevel)):p.card;
     if(!expanded && count>1) paintStack(y,count,face,accent,end);
     else box(10,y,end-10,28,face,9);
     if(!count && summary.regular) {
@@ -1269,7 +1273,7 @@ void paintTaskRow() {
     auto background=blend(colors().card,signalColor(signal),expanded?0:level);
     if(!expanded && count>1) {
         auto accent=signalColor(signal);
-        background=blend(colors().card,accent,1+level*5/fullIntensity);
+        background=blend(colors().card,accent,stackIntensity(level));
         paintStack(y,count,background,accent);
     } else {
         box(10,y,width-20,28,background,9);
@@ -1304,6 +1308,20 @@ void paintTaskRow() {
     label(name.c_str(),left,y,right-space-left-4,28,2,ink);
     label(state.c_str(),right-space,y,space,28,8,tone,DT_RIGHT);
     if(!compactMini) label(count>1?L"⌄":L"›",width-33,y,20,27,4,highlight?ink:colors().muted,DT_CENTER);
+}
+// A layered window can expand a row invalidation to a full WM_PAINT. Like the
+// progress track, update the existing surface directly between layout changes.
+bool canRefreshRow() {
+    return buffer.dc && buffer.w==px(width) && buffer.h==px(height) &&
+           !GetUpdateRect(win,nullptr,FALSE);
+}
+void refreshTaskRow() {
+    if(!canRefreshRow() || paintedLongCount!=TaskSummary().longCount) {
+        invalidate();
+        return;
+    }
+    paintTaskRow();
+    present({0,px(height-footer),buffer.w,px(height-footer+taskHeight)});
 }
 void paintControls(time_t now) {
     paintHeader();
@@ -1434,7 +1452,8 @@ void paintMemory() {
         box(start,y+8,max(1,int(std::round((end-start)*min(1.0,double(memory.bytes)/memoryAxis())))),4,tone,2);
     label(value.c_str(),end+2,y,right-end-2,memoryRowHeight,8,level>=2?tone:colors().strong,DT_RIGHT);
 }
-void refreshMemory() {
+POINT hover{-1,-1};
+void refreshMemory(bool periodic=false) {
     if(schedule.suspended || schedule.locked || (!memoryWindow && (!memoryHeight() || schedule.hidden))) return;
     auto scope=memoryWindow?MemoryScope::AI:memoryScope;
     MemorySample point;
@@ -1450,7 +1469,13 @@ void refreshMemory() {
     memory=next;
     auto before=memoryHold.level;
     memoryHold.update(rawMemoryLevel(),memoryDelay,point.at);
-    if(changed || before!=memoryHold.level) invalidate();
+    if(changed || before!=memoryHold.level) {
+        // Keep the tooltip and settings changes on the full paint path.
+        if(periodic && !onMemoryRow(hover.y) && canRefreshRow()) {
+            paintMemory();
+            present({0,px(memoryTop()),buffer.w,buffer.h});
+        } else invalidate();
+    }
 }
 // A transparent window receives no mouse moves. Track only the chip, without
 // intercepting clicks or activating the window below the pointer.
@@ -1689,7 +1714,6 @@ void paintContents() {
 
 wstring hint(int x,int y);
 void updateTip(const wstring& next);
-POINT hover{-1,-1};
 void paintAll() {
     paintContents();
     if(!sliding && hover.x>=0 && hover.y>=0)
@@ -2719,19 +2743,10 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         PAINTSTRUCT ps;
         auto dc=BeginPaint(hwnd,&ps);
         if(width && height) {
-            // A long-running alert must not rearm the countdown clock on every frame.
-            int top=px(height-footer),bottom=px(height-footer+taskHeight);
-            if(buffer.dc && buffer.w==px(width) && buffer.h==px(height) &&
-               featuredTask() && paintedLongCount==TaskSummary().longCount &&
-               ps.rcPaint.top>=top && ps.rcPaint.bottom<=bottom) {
-                paintTaskRow();
-                present({0,top,buffer.w,bottom});
-            } else {
-                buffer.init(dc);
-                paintAll();
-                present({0,0,buffer.w,buffer.h});
-                armClock();
-            }
+            buffer.init(dc);
+            paintAll();
+            present({0,0,buffer.w,buffer.h});
+            armClock();
         }
         EndPaint(hwnd,&ps);
         return 0;
@@ -2759,14 +2774,11 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             syncTaskClock();
             TaskSummary summary;
             if(paintedLongCount!=summary.longCount) invalidate();
-            else if(taskTicking && taskTimeVisible(summary)) {
-                RECT row{0,px(height-footer),px(width),px(height-footer+taskHeight)};
-                InvalidateRect(win,&row,FALSE);
-            }
+            else if(taskTicking && taskTimeVisible(summary)) refreshTaskRow();
             return 0;
         }
         if(wp==MemoryHover) {trackChipTip();return 0;}
-        if(wp==MemoryTimer) {refreshMemory();return 0;}
+        if(wp==MemoryTimer) {refreshMemory(true);return 0;}
         if(wp==RestorePosition) {
             KillTimer(win,RestorePosition);
             layout(true);

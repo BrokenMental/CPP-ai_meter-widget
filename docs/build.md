@@ -26,6 +26,21 @@ powershell.exe -NoProfile -STA -File .\test-alerts.ps1
 
 `powershell.exe -NoProfile -File .\test-soak.ps1 -Seconds 120 -Rounds 1200`은 별도 모의 위젯을 띄워 대기 구간과 두 번의 보기 전환 구간을 측정한다. 3회마다 절전과 복귀 메시지를 보내며 PC의 실제 전원 상태는 바꾸지 않는다. 두 테스트는 미리 보기 창을 공유하므로 한 번에 하나씩 실행한다.
 
+## 상태별 CPU 비교
+
+실행 중인 위젯을 유지하려면 별도 폴더의 빌드를 사용한다. 같은 폴더의 도우미와 다른 미리 보기 창이 없는 상태에서 Windows PowerShell로 실행한다.
+
+~~~powershell
+powershell.exe -NoProfile -File .\test-cpu.ps1 -OutDir bin\profile -IdleSeconds 120 -Seconds 32
+.\bin\profile\build\WidgetTest.exe --rows
+~~~
+
+`test-cpu.ps1`은 임시 설정과 모의 이벤트를 사용한다. 대기, 작업 중, 미확인 1건, 탭 감시 도우미가 있는 미확인 2건, 모두 해제한 뒤의 다섯 구간을 측정한다. 알림은 첫 6초를 제외하고 비교한다. CpuOneCorePct는 위젯 본체에서 한 코어 기준으로 사용한 CPU 비율이다. TabWatcherMs는 같은 구간 도우미의 CPU 시간이며 본체에 합산하지 않는다. 미리 보기에는 주기적인 실계정 조회와 실제 메모리 수집이 없다. 비교하는 동안 포커스와 Windows 애니메이션 설정을 동일하게 유지한다.
+
+`-Cycles 3`을 추가하면 처음 대기 구간 이후부터 작업과 알림, 해제를 같은 프로세스에서 세 번 반복한다. 각 회차에서 탭 감시 도우미 한 개가 실행되고 해제 후 종료되는지 확인한다. `-RecoverySeconds 45`를 함께 쓰면 매회 해제 구간 뒤에 15초씩 세 번 더 관찰한다. 핸들·스레드·GDI·USER 수와 전용 메모리는 각 구간의 끝에서 읽은 값이다.
+
+`--rows`는 별도로 작업 알림과 메모리 행을 갱신해 전체 그리기 결과와 대조한다. 96·120·144·192 DPI에서 기본 보기와 클릭 투과 보기, 미확인 1~3건을 검사한다.
+
 ## 실행 중인 위젯의 리소스 측정
 
 프로젝트 루트에서 다음 명령을 실행한다. 기본 대상은 `bin\AiMeterWidget.exe`다. 다른 위치에서 실행 중인 설치본은 `-WidgetPath "C:\Apps\AI Meter\AiMeterWidget.exe"`처럼 실제 실행 파일 경로를 지정한다. 현재 Windows 세션에서 해당 경로로 실행 중인 위젯이 하나여야 한다. 기본값은 4시간 동안 30초 간격이다. 짧게 점검하려면 `-Seconds 5 -Interval 2`를 덧붙인다.
