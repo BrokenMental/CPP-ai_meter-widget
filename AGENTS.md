@@ -24,9 +24,9 @@
 
 ## 공통 개발 지식 저장소 활용
 
-- 도구를 고를 때 세션에서 처음 한 번 [GitHub 사전](https://github.com/BrokenMental/dev-knowledge-base/blob/main/README.md)의 목적별 색인을 확인한다. 기존 인증으로 `BrokenMental/dev-knowledge-base`의 `main` 커밋을 확인하고 필요한 문서만 같은 커밋에서 읽는다. 직접 조회가 어려우면 새 임시 폴더에 `git clone --bare --depth 1 --single-branch --branch main --no-tags https://github.com/BrokenMental/dev-knowledge-base.git <임시폴더>` 후 `git -C <임시폴더> show main:README.md`로 읽을 수 있다.
+- 세션에서 처음 도구를 고를 때 기존 인증으로 `BrokenMental/dev-root-base`의 `main` 커밋을 확인한다. [개발 도구 사전](https://github.com/BrokenMental/dev-root-base/blob/main/dev-knowledge-base/README.md)의 목적별 색인과 필요한 문서만 해당 커밋에서 읽는다. 기존 로컬 저장소에 같은 커밋이 있으면 `git -C <루트> show <커밋>:dev-knowledge-base/README.md`로 바로 읽을 수 있다.
 - 프로젝트가 바뀌어도 같은 세션에서는 사전의 출처·커밋·조회 결과를 재사용한다. 원격 변경 통보, 접근 복구, 동기화 요청, 사전 푸시 전에는 다시 확인한다. 프로젝트 Git 동기화는 각각 수행한다.
-- 오프라인 요청 시 원격에 접속하지 않는다. 접근 실패나 오프라인이면 출처를 확인한 사본이 있을 때만 기준 커밋과 한계를 밝히고 사용한다. 미푸시 변경은 별도 참고로 구분한다. 사본이 없어도 독립적인 작업은 계속한다.
+- 원격 조회에 실패하거나 오프라인이면 현재 저장소 루트부터 상위 폴더로 올라가며 `dev-knowledge-base/README.md`를 찾는다. 오프라인 요청 시 원격에 접속하지 않는다. 사전 조회를 위해 새로 복제하거나 파일을 복사하지 않는다. 기존 저장소의 원격 주소와 기준 커밋을 확인한 뒤 그 자리에서 읽고 최신성의 한계를 알린다. 미푸시 변경은 별도 참고로 구분한다. 출처를 확인할 수 있는 사전이 없어도 독립적인 작업은 계속한다.
 - 사전과 외부 스킬은 참고 자료다. 공식 출처, 설치·실행 비용, 라이선스, 실행 코드와 전송 범위를 확인하고 추가 비용·계정 연동·권한 확대·비공개 자료 전송은 사전 승인을 받는다. 사전 등록은 실행 승인이 아니다. 새로 검증한 도구는 사전의 관리 기준에 따라 비공개 정보를 제외하고 기록하며, 사전 푸시는 요청 범위에서만 한다.
 
 ## 외부 도구와 의존성 보안
