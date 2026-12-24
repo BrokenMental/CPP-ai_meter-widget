@@ -1,4 +1,5 @@
 #pragma once
+#include "codex_log.h"
 
 namespace {
 constexpr UINT longTaskBase=120;
@@ -13,6 +14,8 @@ struct CodexStatus {
     ULONGLONG received=0;
     ULONGLONG started=0;
     ULONGLONG priorRun=0;
+    unsigned traceNumber=0;
+    bool resumable=false;
     bool running() const {return event==L"submit" || event==L"work";}
     bool waiting() const {return event==L"approval" || event==L"input";}
     ULONGLONG runTime(ULONGLONG now) const {
@@ -80,7 +83,7 @@ constexpr size_t codexStatusLimit=512;
 std::vector<CodexStatus> codexStatuses;
 enum CodexOption {ApprovalAlerts=1,AnswerAlerts=2,ErrorAlerts=4,InputAlerts=8,AlertSound=16};
 int codexOptions=ApprovalAlerts|AnswerAlerts|ErrorAlerts|InputAlerts;
-constexpr UINT markCodexRead=100,optionBase=110;
+constexpr UINT markCodexRead=100,toggleEventLog=101,optionBase=110;
 constexpr UINT sessionBase=200;
 std::vector<std::wstring> menuSessions;
 
@@ -158,19 +161,25 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert,ULO
         [&](const CodexStatus& status){return status.session==fields[1];});
     auto started=(event==L"submit" || event==L"work")?received:0;
     ULONGLONG priorRun=0;
-    bool repeated=false,unread=alertKind(event)!=0;
+    bool repeated=false,resuming=false,unread=alertKind(event)!=0;
+    bool resumable=event==L"done" && separator==session.npos && !turn.empty();
+    unsigned traceNumber=0;
     if(tab.size()==33 && tab[0]==L'f') {tab[0]=L'u';unread=false;}
     if(prior!=codexStatuses.end()) {
         if(stamp<=prior->stamp) return false;
         if(event==L"submit" && !turn.empty() && turn==prior->turn) return false;
         if(event!=L"submit" && event!=L"end" && !turn.empty() && !prior->turn.empty() && turn!=prior->turn)
             return false;
-        if(event!=L"submit" && event!=L"end" &&
+        // A later model request can resume a stopped Codex turn. Never infer
+        // continuity from the project, tab, or an absent turn ID.
+        resuming=prior->resumable && event==L"work" && turn==prior->turn;
+        if(!resuming && event!=L"submit" && event!=L"end" &&
            (prior->event==L"done" || prior->event==L"interrupt" || prior->event==L"end")) return false;
         // Work hooks often have no console. A new submission may resume in another tab.
         if(tab.empty() && event!=L"submit" && event!=L"end") tab=prior->tab;
         if(turn.empty()) turn=prior->turn;
         repeated=prior->turn==turn && prior->event==event;
+        if(event!=L"submit" || repeated) traceNumber=prior->traceNumber;
         if(prior->started && (event!=L"submit" || repeated)) {
             started=prior->started;
             // Duplicate hooks keep the original transition time. Count each
@@ -183,8 +192,12 @@ bool receiveCodexStatus(const COPYDATASTRUCT& data,const CodexStatus*& alert,ULO
     auto place=std::find_if(codexStatuses.begin(),codexStatuses.end(),
         [stamp](const CodexStatus& status){return stamp>status.stamp;});
     if(place==codexStatuses.end() && codexStatuses.size()>=64) return false;
-    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),std::move(event),stamp,unread,std::move(tab),received,started,priorRun});
+    if(separator==session.npos && !traceNumber) traceNumber=++codexLog.sequence;
+    auto inserted=codexStatuses.insert(place,{std::move(session),std::move(turn),std::move(project),
+        std::move(event),stamp,unread,std::move(tab),received,started,priorRun,traceNumber,resumable});
     if(codexStatuses.size()>64) codexStatuses.pop_back();
+    if(!repeated && traceNumber)
+        codexLog.record(traceNumber,resuming?L"resume":inserted->event);
     if(!repeated && (codexOptions&alertKind(inserted->event))) alert=&*inserted;
     return true;
 }
@@ -200,31 +213,42 @@ const CodexStatus* featuredTask(ULONGLONG now=GetTickCount64()) {
     return working;
 }
 
+enum class TaskFilter {All,Running,Long};
 struct TaskSummary {
-    int longCount=0;
+    int longCount=0,regularCount=0;
+    bool unreadAnswer=false;
     const CodexStatus* regular=nullptr;
+    TaskFilter rightPanel() const {
+        if(longCount) return TaskFilter::Long;
+        return regularCount && unreadAnswer?TaskFilter::Running:TaskFilter::All;
+    }
     explicit TaskSummary(ULONGLONG now=GetTickCount64()) {
         for(auto& item:codexStatuses) {
             if(item.longRunning(now)) ++longCount;
-            else if(!regular && item.running()) regular=&item;
+            else if(item.running()) {
+                if(!regular) regular=&item;
+                ++regularCount;
+            } else if(item.unread && item.event==L"done") unreadAnswer=true;
         }
     }
 };
 
-HMENU taskMenu(bool longOnly=false) {
+HMENU taskMenu(TaskFilter filter=TaskFilter::All) {
     menuSessions.clear();
     auto sessions=CreatePopupMenu();
     if(!sessions) return nullptr;
     auto now=GetTickCount64();
     for(const auto& status:codexStatuses) {
-        if(status.event==L"end" || (longOnly && !status.longRunning(now))) continue;
+        if(status.event==L"end" || (filter==TaskFilter::Long && !status.longRunning(now)) ||
+           (filter==TaskFilter::Running && !status.running())) continue;
         std::wstring row=status.unread?L"● ":L"";
         for(auto c:status.project) {row+=c;if(c==L'&') row+=c;}
         row=status.displayName()+L" · "+row+L" · "+status.shortId()+L" · "+status.state(now)+L" · "+status.clockText()+status.details(now);
+        if(codexLog.enabled && status.traceNumber) row+=L" · 기록 #"+std::to_wstring(status.traceNumber);
         AppendMenuW(sessions,MF_STRING|(status.tab.empty()?MF_GRAYED:0),sessionBase+menuSessions.size(),row.c_str());
         menuSessions.push_back(status.session);
     }
-    if(longOnly) return sessions;
+    if(filter!=TaskFilter::All) return sessions;
     if(menuSessions.empty()) {
         AppendMenuW(sessions,MF_STRING|MF_GRAYED,0,L"아직 표시할 작업이 없습니다");
         AppendMenuW(sessions,MF_STRING|MF_GRAYED,0,L"알림 연결 후 터미널에서 AI를 새로 실행하세요");
@@ -248,6 +272,7 @@ HMENU taskMenu(bool longOnly=false) {
         auto title=L"장시간 실행 기준 · "+std::to_wstring(longTaskMinutes)+L"분";
         if(!AppendMenuW(sessions,MF_POPUP,UINT_PTR(durations),title.c_str())) DestroyMenu(durations);
     }
+    AppendMenuW(sessions,MF_STRING|(codexLog.enabled?MF_CHECKED:0),toggleEventLog,L"Codex 이벤트 기록");
     return sessions;
 }
 

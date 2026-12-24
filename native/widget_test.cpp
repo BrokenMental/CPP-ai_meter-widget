@@ -344,8 +344,83 @@ static void testTaskTiming() {
     puts("Active time, wait transitions, long task priority and completion passed");
 }
 
+static void testCodexResume() {
+    wchar_t dir[MAX_PATH],path[MAX_PATH];
+    assert(GetTempPathW(MAX_PATH,dir) && GetTempFileNameW(dir,L"amt",0,path));
+    codexLog={};
+    codexLog.path=path;
+    const CodexStatus* alert=nullptr;
+    auto send=[&](wstring line,ULONGLONG now) {
+        COPYDATASTRUCT data{codexStatusMessage,DWORD(line.size()*sizeof(wchar_t)),line.data()};
+        return receiveCodexStatus(data,alert,now);
+    };
+    assert(send(L"submit\tprivate-id\tprivate-turn\tPrivate\t1\t123456789abc",1000));
+    assert(send(L"done\tprivate-id\tprivate-turn\tPrivate\t3",3000) && alert && alert->unread);
+    assert(!send(L"work\tprivate-id\tprivate-turn\tPrivate\t2",4000));
+    assert(!send(L"work\tprivate-id\tprivate-turn\tPrivate\t3",4000));
+    assert(!send(L"work\tprivate-id\tother\tPrivate\t4",4000));
+    assert(!send(L"work\tprivate-id\t\tPrivate\t4",4000));
+    assert(!send(L"done\tprivate-id\tprivate-turn\tPrivate\t4",4000));
+    assert(send(L"work\tprivate-id\tprivate-turn\tPrivate\t5",7000) && !alert);
+    assert(!unreadCount() && featuredTask(8000)->tab==L"123456789abc");
+    assert(featuredTask(8000)->runTime(8000)==3000 && featuredTask(8000)->started==1000);
+    assert(send(L"work\tprivate-id\tprivate-turn\tPrivate\t6",8000) && !alert);
+    assert(send(L"done\tprivate-id\tprivate-turn\tPrivate\t7",9000) && alert);
+    assert(alert->priorRun==4000 && alert->unread && alert->traceNumber==1);
+    assert(send(L"submit\tother\tt\tB\t8",10000) && !alert);
+    for(int i=0;i<3;++i) {
+        assert(send(L"approval\tother\tt\tB\t"+to_wstring(9+2*i),11000+i*2000) && alert);
+        assert(send(L"work\tother\tt\tB\t"+to_wstring(10+2*i),12000+i*2000) && !alert);
+        TaskSummary summary(12000+i*2000);
+        assert(summary.rightPanel()==TaskFilter::Running && summary.regularCount==1);
+        assert(taskAt(0)->stamp==7 && taskAt(0)->traceNumber==1 && summary.regular->traceNumber==2);
+    }
+    auto running=taskMenu(TaskFilter::Running);
+    assert(GetMenuItemCount(running)==1 && menuSessions[0]==L"other");
+    DestroyMenu(running);
+    assert(readFocusedTab(L"Codex-123456789abc") && TaskSummary(17000).rightPanel()==TaskFilter::All);
+    assert(send(L"interrupt\tother\tt\tB\t15",17000));
+    assert(!send(L"work\tother\tt\tB\t16",18000));
+    assert(send(L"end\tother\tt\tB\t17",19000));
+    assert(!send(L"work\tother\tt\tB\t18",20000));
+    assert(send(L"done\tClaude:child\tt\tPrivate\t19",21000));
+    assert(!send(L"work\tClaude:child\tt\tPrivate\t20",22000));
+    balloonTrace=1;
+    proc(nullptr,Tray,1,NIN_BALLOONSHOW);
+    proc(nullptr,Tray,1,NIN_BALLOONSHOW);
+    std::optional<std::string> bytes;
+    assert(readBytes(path,bytes) && bytes && bytes->find("# start\r\n")==0);
+    assert(bytes->find("\t1\tresume\r\n")!=std::string::npos && bytes->find("\t2\twork\r\n")!=std::string::npos);
+    assert(bytes->find("private")==std::string::npos && bytes->find("Private")==std::string::npos &&
+           bytes->find("123456789abc")==std::string::npos && bytes->find("child")==std::string::npos);
+    assert(bytes->find("\t1\tshown\r\n")!=std::string::npos);
+    assert(std::count(bytes->begin(),bytes->end(),'\n')==15);
+    auto saved=bytes;
+    codexLog.enabled=false;
+    assert(send(L"submit\tother\tnew\tPrivate\t21",23000));
+    assert(readBytes(path,bytes) && saved==bytes);
+    codexLog.enabled=true;
+    auto file=_wfopen(path,L"wb");
+    assert(file && !fseek(file,CodexEventLog::limit-1,SEEK_SET) && fputc('x',file)=='x' && !fclose(file));
+    assert(send(L"work\tother\tnew\tPrivate\t22",24000));
+    auto backup=codexLog.path+L".1";
+    assert(readBytes(backup,bytes) && bytes && bytes->size()==CodexEventLog::limit);
+    assert(readBytes(path,bytes) && bytes && bytes->find("\t3\twork\r\n")!=std::string::npos);
+    assert(DeleteFileW(path) && DeleteFileW(backup.c_str()));
+    codexLog.path=dir; // An unavailable log must not block the actual alert.
+    assert(send(L"done\tother\tnew\tPrivate\t23",25000) && alert);
+    codexLog={};
+    assert(send(L"submit\tmissing\tturn\tDemo\t24",26000));
+    assert(send(L"done\tmissing\t\tDemo\t25",27000));
+    assert(!send(L"work\tmissing\tturn\tDemo\t26",28000));
+    assert(!send(L"submit\tmissing\tturn\tDemo\t26",28000));
+    codexStatuses.clear();
+    puts("Codex resume, simultaneous work and unread answers, private bounded log passed");
+}
+
 static void testCodexStatuses() {
     testTaskTiming();
+    testCodexResume();
     auto send=[](wstring line) {
         COPYDATASTRUCT data{codexStatusMessage,DWORD(line.size()*sizeof(wchar_t)),line.data()};
         return proc(nullptr,WM_COPYDATA,0,LPARAM(&data))!=0;
@@ -411,13 +486,15 @@ static void testCodexStatuses() {
     auto menu=CreatePopupMenu();
     appendCodexStatuses(menu);
     auto submenu=GetSubMenu(menu,0);
-    assert(submenu && GetMenuItemCount(submenu)==5 && unreadCount()==1);
+    assert(submenu && GetMenuItemCount(submenu)==6 && unreadCount()==1);
+    assert(GetMenuState(submenu,toggleEventLog,MF_BYCOMMAND)&MF_CHECKED);
     auto durations=GetSubMenu(submenu,4);
     assert(durations && GetMenuItemCount(durations)==4);
     assert(GetMenuState(durations,longTaskBase+1,MF_BYCOMMAND)&MF_CHECKED);
     wchar_t row[128]{};
     assert(GetMenuStringW(submenu,0,row,128,MF_BYPOSITION));
     assert(wstring(row).find(L"Codex · ● Alpha && Beta · ession-a · 답변 완료 · --:-- · ")==0);
+    assert(wstring(row).find(L"기록 #")!=wstring::npos);
     proc(nullptr,WM_COMMAND,markCodexRead,0);
     assert(!unreadCount() && !featuredTask());
     DestroyMenu(menu);
@@ -521,14 +598,17 @@ static void testMonitorRestore() {
     assert(GetWindowRect(win,&r) && r.left!=missing);
     assert(resetsEnabled);
     resetsEnabled=false;
+    codexLog.enabled=false;
     longTaskMinutes=30;
     assert(writeConfig());
     resetsEnabled=true;
+    codexLog.enabled=true;
     longTaskMinutes=10;
     loadConfig();
     assert(longTaskMinutes==30);
     longTaskMinutes=10;
-    assert(!resetsEnabled);
+    assert(!resetsEnabled && !codexLog.enabled);
+    codexLog.enabled=true;
     resetsEnabled=true;
     assert(preferredPosition && preferredPosition->x==missing && preferredPosition->y==32);
 
@@ -820,12 +900,19 @@ static void testRowRefresh() {
     memoryScope=MemoryScope::Widget;
     memoryDelay=0;
     hover={-1,-1};
-    for(int scale:{96,120,144,192}) for(int count:{1,2,3}) for(bool compact:{false,true}) {
+    for(int scale:{96,120,144,192}) for(int count:{1,2,3}) for(bool compact:{false,true})
+    for(bool mixed:{false,true}) {
         changeScale(scale);
         view=compact?Mini:Full;
         SetWindowLongPtrW(win,GWL_EXSTYLE,WS_EX_LAYERED|WS_EX_TOOLWINDOW|(compact?WS_EX_TRANSPARENT:0));
         codexStatuses.assign(count,{L"row",L"a",L"Demo",L"done",133456789000000000,true,L"",GetTickCount64()});
+        if(mixed) {
+            auto tick=GetTickCount64();
+            codexStatuses.push_back({L"running",L"a",L"Project",L"work",1,false,L"",tick,tick});
+        }
         layout();
+        assert((TaskSummary().rightPanel()==TaskFilter::Running)==mixed);
+        if(mixed && !compact) assert(hint(width-35,height-footer+12).find(L"작업 중 1건")!=wstring::npos);
         assert(compactMini==compact && dpi==scale);
         buffer.init(dc);
         widgetLevel=0;
@@ -1633,6 +1720,18 @@ int main(int argc,char** argv) {
     active.priorRun=0;
     syncTaskClock();
     assert(taskTicking);
+    for(int i=0;i<5;i++) codexStatuses.push_back({to_wstring(i),L"",L"Demo",L"done",4,true,L"",tick});
+    layout();buffer.init(dc);paintAll();
+    assert(TaskSummary().rightPanel()==TaskFilter::Running);
+    assert(hint(width-35,height-footer+12).find(L"작업 중 1건")!=wstring::npos);
+    clickTasks(45,height-footer+12);
+    clickTasks(taskDivider()-13,height-footer+12);
+    assert(taskPage==1 && taskAt(4)->session==L"4");
+    clickTasks(18,height-footer+12);
+    assert(!taskPage);
+    clickTasks(45,height-footer+12);
+    assert(taskList==TaskList::Closed);
+    codexStatuses.resize(1);
     codexStatuses.push_back({L"long1",L"",L"A",L"work",2,false,L"",tick,tick,700000});
     codexStatuses.push_back({L"long2",L"",L"B",L"work",3,false,L"",tick,tick,800000});
     assert(TaskSummary().regular==&codexStatuses.front());
@@ -1645,7 +1744,7 @@ int main(int argc,char** argv) {
     assert(taskDelay>0 && taskDelay<=10000);
     codexStatuses.pop_back();
     syncTaskClock();
-    auto filtered=taskMenu(true);
+    auto filtered=taskMenu(TaskFilter::Long);
     assert(GetMenuItemCount(filtered)==2 && menuSessions[0]==L"long1" && menuSessions[1]==L"long2");
     DestroyMenu(filtered);
     for(auto mode:{Simple,Mini,Full}) {

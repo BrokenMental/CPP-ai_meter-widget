@@ -320,9 +320,18 @@ try {
     Save-MeterPreview 'native-complete' | Out-Null
     Start-Sleep -Milliseconds 650
     Save-MeterPreview 'native-complete-rest' | Out-Null
+    if(![MeterWindow]::Relay($handle,"work`tparallel`tturn`tOther`t5")){throw 'Concurrent work dropped'}
+    Save-MeterPreview 'native-unread-running' | Out-Null
+    if([MeterWindow]::Relay($handle,"work`tsecond`tolder`tAI Meter`t6")){throw 'Unrelated turn resumed'}
+    if(![MeterWindow]::Relay($handle,"work`tsecond`tturn`tAI Meter`t7")){throw 'Same turn did not resume'}
+    if(![MeterWindow]::Relay($handle,"end`tparallel`t`tOther`t8")){throw 'Concurrent session close dropped'}
+    Send-MeterEvent 0x111 100
+    if((Get-MeterHeight) -ne $one){throw 'Resumed work disappeared with read notifications'}
+    Save-MeterPreview 'native-same-turn-resumed' | Out-Null
+    if(![MeterWindow]::Relay($handle,"done`tsecond`tturn`tAI Meter`t9")){throw 'Final completion dropped'}
     Send-MeterEvent 0x111 100
     if([Math]::Abs($one-(Get-MeterHeight)-34*$scale) -gt 1){throw 'Completed row still visible'}
-    if(![MeterWindow]::Relay($handle,"end`tsecond`t`tAI Meter`t5")){throw 'Session close dropped'}
+    if(![MeterWindow]::Relay($handle,"end`tsecond`t`tAI Meter`t10")){throw 'Session close dropped'}
     Send-MeterEvent 0x111 5
     Switch-MeterTheme Dark System
     Send-MeterEvent 0x1A

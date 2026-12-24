@@ -252,6 +252,7 @@ void load() {
     auto dir=env(L"LOCALAPPDATA")+L"\\AiMeter";
     CreateDirectoryW(dir.c_str(),nullptr);
     config=dir+L"\\widget.txt";
+    if(!testing) codexLog.path=dir+L"\\codex-events.tsv";
     auto exe=modulePath();
     helper=exe.substr(0,exe.find_last_of(L'\\')+1)+L"AiMeterWidget.Forms.exe";
     loadConfig();
@@ -269,6 +270,7 @@ bool readBytes(const wstring& path,std::optional<std::string>& result) {
 }
 void loadConfig() {
     resetsEnabled=true;
+    codexLog.enabled=true;
     longTaskMinutes=10;
     preferredPosition.reset();
     preferredDisplay.clear();
@@ -276,12 +278,16 @@ void loadConfig() {
     configReadable=readBytes(config,savedConfig);
     // Legacy files omitted the theme entry for a fixed dark palette.
     applyTheme(configReadable && !savedConfig?Theme::System:Theme::Dark);
-    if(!configReadable || !savedConfig) {sources[0].selected=sources[1].selected=true;return;}
+    if(!configReadable || !savedConfig) {
+        codexLog.enabled=configReadable;
+        sources[0].selected=sources[1].selected=true;return;
+    }
     const auto& bytes=*savedConfig;
     auto text=decodeUtf8(bytes);
     if((!bytes.empty() && text.empty()) || text.find(L'\0')!=wstring::npos) {
         // Recover intact lines in memory only. Never replace an undecodable file.
         configReadable=false;
+        codexLog.enabled=false;
         int count=MultiByteToWideChar(CP_UTF8,0,bytes.data(),int(bytes.size()),nullptr,0);
         text.resize(count);
         if(count) MultiByteToWideChar(CP_UTF8,0,bytes.data(),int(bytes.size()),text.data(),count);
@@ -305,6 +311,7 @@ void loadConfig() {
         if(line==L"passThrough") startPassThrough=true;
         if(line==L"used") used=true;
         if(line==L"resetAlerts=off") resetsEnabled=false;
+        if(line==L"codexEventLog=off") codexLog.enabled=false;
         for(auto minutes:longTaskChoices)
             if(line==L"longTaskMinutes="+to_wstring(minutes)) longTaskMinutes=minutes;
         if(readPulseOption(line) || readMemoryOption(line) || readMemoryLevels(line)) continue;
@@ -381,6 +388,7 @@ bool writeConfig() {
     if(savedView==Simple) fputs("simple\r\n",file);
     if(used) fputs("used\r\n",file);
     if(!resetsEnabled) fputs("resetAlerts=off\r\n",file);
+    if(!codexLog.enabled) fputs("codexEventLog=off\r\n",file);
     fprintf(file,"longTaskMinutes=%d\r\n",longTaskMinutes);
     if(!preferredDisplay.empty())
         writeOption(L"display="+to_wstring(displayOffset.x)+L" "+to_wstring(displayOffset.y)+L" "+preferredDisplay);
@@ -1247,11 +1255,13 @@ void paintSplitTasks(int y,const TaskSummary& summary,int count,ULONGLONG now) {
             label(L"›",end-17,y,17,28,7,p.text,DT_CENTER);
         }
     }
-    auto purple=longTaskTone();
-    auto background=blend(p.card,purple,2);
+    bool longTasks=summary.longCount>0;
+    auto tone=longTasks?longTaskTone():p.accent;
+    auto background=blend(p.card,tone,2);
     box(mid+5,y,width-15-mid,28,background,9);
-    paintTaskCount(mid+5,width-10,y,summary.longCount,L"장기 작업",
-                    light?RGB(199,181,255):purple,background,purple);
+    paintTaskCount(mid+5,width-10,y,longTasks?summary.longCount:summary.regularCount,
+                   longTasks?L"장기 작업":L"작업 중",
+                   light?blend(p.card,tone,8):tone,background,tone);
     if(expanded) paintEntries(y,count,true);
 }
 void paintTaskRow() {
@@ -1262,7 +1272,7 @@ void paintTaskRow() {
     auto count=unreadCount();
     TaskSummary summary(now);
     paintedLongCount=summary.longCount;
-    if(summary.longCount) {
+    if(summary.rightPanel()!=TaskFilter::All) {
         paintSplitTasks(y,summary,count,now);
         return;
     }
@@ -2289,13 +2299,13 @@ HMENU widgetMenu() {
     AppendMenuW(menu,MF_STRING,Exit,L"종료");
     return menu;
 }
-void popup(bool fromTray=false,bool tasks=false,bool longOnly=false) {
+void popup(bool fromTray=false,bool tasks=false,TaskFilter filter=TaskFilter::All) {
     if(activeMenu || (!fromTray && !IsWindowEnabled(win))) return;
     // The modal settings window normally disables its owner. The tray menu
     // needs an enabled owner for foreground activation and keyboard input.
     bool modal=fromTray && !IsWindowEnabled(win);
     if(modal) EnableWindow(win,TRUE);
-    auto menu=tasks?taskMenu(longOnly):widgetMenu();
+    auto menu=tasks?taskMenu(filter):widgetMenu();
     POINT pt;GetCursorPos(&pt);
     SetForegroundWindow(win);
     activeMenu=menu;
@@ -2316,7 +2326,7 @@ CodexStatus* entryAt(int y) {
 }
 int pageStep(int x) {
     if(unreadCount()<=pageSize) return 0;
-    if(TaskSummary().longCount) {
+    if(TaskSummary().rightPanel()!=TaskFilter::All) {
         if(x>=10 && x<28) return -1;
         if(x>=taskDivider()-23 && x<taskDivider()-5) return 1;
         return 0;
@@ -2329,8 +2339,11 @@ wstring hint(int x,int y) {
     if(onMemoryRow(y)) return onMemoryIcon(x,y)?memoryValue(true):L"";
     if(onTaskRow(y)) {
         TaskSummary summary;
-        if(summary.longCount && y<height-footer+taskHeight) {
-            if(x>=taskDivider()) return L"장기 작업 "+to_wstring(summary.longCount)+L"건 · 클릭하여 목록 보기";
+        if(summary.rightPanel()!=TaskFilter::All && y<height-footer+taskHeight) {
+            if(x>=taskDivider()) {
+                if(summary.longCount) return L"장기 작업 "+to_wstring(summary.longCount)+L"건 · 클릭하여 목록 보기";
+                return L"작업 중 "+to_wstring(summary.regularCount)+L"건 · 클릭하여 목록 보기";
+            }
             if(!unreadCount()) return summary.regular?taskHint(summary.regular):L"미확인 없음 · 전체 작업 보기";
         }
         if(taskList==TaskList::Closed) return taskHint();
@@ -2441,8 +2454,9 @@ void intervalMenu(int i) {
 void selectSession(const wstring& session);
 void updateCodexAlerts(const CodexStatus* alert);
 void clickTasks(int x,int y) {
-    if(y<height-footer+taskHeight && x>=taskDivider() && TaskSummary().longCount) {
-        popup(false,true,true);return;
+    if(y<height-footer+taskHeight && x>=taskDivider()) {
+        auto filter=TaskSummary().rightPanel();
+        if(filter!=TaskFilter::All) {popup(false,true,filter);return;}
     }
     if(unreadCount()<2) {popup(false,true);return;}
     if(taskList==TaskList::Closed) {
@@ -2520,6 +2534,7 @@ void click(int x,int y,bool twice) {
 constexpr UINT checkTerminalFocus=WM_APP+4;
 HWINEVENTHOOK foregroundHook=nullptr,titleHook=nullptr;
 wstring balloonSession;
+unsigned balloonTrace=0;
 ULONGLONG balloonStarted=0;
 enum class Notice {None, Reset, Release, Helper};
 Notice activeNotice=Notice::None;
@@ -2537,6 +2552,7 @@ bool showNotice(const wchar_t* title,const wstring& message,Notice kind) {
     notice.szInfo[std::size(notice.szInfo)-1]=0;
     if(!Shell_NotifyIconW(NIM_MODIFY,&notice)) return false;
     balloonSession.clear();
+    balloonTrace=0;
     activeNotice=kind;
     balloonStarted=GetTickCount64();
     return true;
@@ -2690,7 +2706,11 @@ void updateCodexAlerts(const CodexStatus* alert) {
     auto id=alert->shortId();
     wcscpy(notice.szInfo,(alert->project+L" · "+id).c_str());
     auto session=alert->session;
+    auto number=alert->traceNumber;
+    auto event=alert->event;
     if(Shell_NotifyIconW(NIM_MODIFY,&notice)) {
+        if(number) codexLog.record(number,L"banner_"+event);
+        balloonTrace=number;
         balloonSession=session;
         activeNotice=Notice::None;
         balloonStarted=GetTickCount64();
@@ -2852,6 +2872,11 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             updateCodexAlerts(nullptr);
             return 0;
         }
+        if(LOWORD(wp)==toggleEventLog) {
+            codexLog.enabled=!codexLog.enabled;
+            save();
+            return 0;
+        }
         if(LOWORD(wp)>=longTaskBase && LOWORD(wp)<longTaskBase+std::size(longTaskChoices)) {
             longTaskMinutes=longTaskChoices[LOWORD(wp)-longTaskBase];
             syncTaskClock();invalidate();save();return 0;
@@ -2939,6 +2964,10 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
     case Tray:
         if(lp==WM_LBUTTONUP) restore();
         else if(lp==WM_RBUTTONUP) popup(true);
+        else if(lp==NIN_BALLOONSHOW && balloonTrace) {
+            codexLog.record(balloonTrace,L"shown");
+            balloonTrace=0;
+        }
         else if(lp==NIN_BALLOONUSERCLICK && activeNotice!=Notice::None) {
             auto kind=activeNotice;
             activeNotice=Notice::None;
@@ -2949,10 +2978,11 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
         else if(lp==NIN_BALLOONUSERCLICK && !balloonSession.empty()) {
             auto session=balloonSession;
             balloonSession.clear();
+            balloonTrace=0;
             selectSession(session);
         }
         else if(lp==NIN_BALLOONHIDE || lp==NIN_BALLOONTIMEOUT) {
-            balloonSession.clear();activeNotice=Notice::None;
+            balloonSession.clear();balloonTrace=0;activeNotice=Notice::None;
         }
         return 0;
     case WM_ENDSESSION:
