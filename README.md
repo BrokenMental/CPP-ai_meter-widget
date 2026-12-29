@@ -2,7 +2,7 @@
 
 Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 시각, 크레딧 잔액을 확인합니다. 사용량을 조회할 때 모델에 프롬프트를 보내지 않습니다.
 
-**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.5.0 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.5.0)
+**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.5.1 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.5.1)
 
 <p align="center">
   <a href="docs/readme/full.png"><img src="docs/readme/full.png" width="235" alt="기본 보기의 사용 한도와 초기화까지 남은 시간"></a>
@@ -11,6 +11,12 @@ Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 �
 </p>
 
 왼쪽부터 **기본 · 미니 · 심플** 보기입니다. 화면은 예시 데이터로 촬영했습니다.
+
+## v1.5.1에서 달라진 점
+
+- Codex가 셸 명령과 파일 수정을 자동 검토하는 것으로 확인되면 승인 대기 알림을 생략합니다. 검토 기록을 확인할 수 없으면 기존 알림을 유지합니다.
+- 미확인 완료와 진행 중인 작업을 두 칸으로 나눠 표시합니다. Codex가 완료 후 같은 턴에서 작업을 재개하면 작업 중으로 돌아갑니다.
+- [Codex 이벤트 기록](docs/codex-status.md#codex-이벤트-기록)에서 상태가 바뀐 시각과 Windows 배너 요청을 확인할 수 있습니다. 기본값은 켜짐이며 트레이에서 끌 수 있습니다.
 
 ## v1.5.0에서 달라진 점
 
@@ -37,7 +43,7 @@ Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 �
 ## AI 작업 알림
 
 - **AI 작업 상태**에서 작업 중, 승인·입력 대기, 답변 완료와 오류를 확인할 수 있습니다. 미확인 알림이 두 건 이상이면 새 알림이 올 때 목록이 약 3초간 펼쳐집니다.
-- 도우미 1.5.0.1부터 Codex의 셸 명령과 파일 수정에서 [자동 검토가 확인된 요청](docs/codex-status.md#codex-세부-상태)은 승인 대기로 알리지 않습니다. 검토 기록을 확인할 수 없으면 기존 승인 알림을 유지합니다.
+- Codex의 셸 명령과 파일 수정에서 [자동 검토가 확인된 요청](docs/codex-status.md#codex-세부-상태)은 승인 대기로 알리지 않습니다.
 - **AI 작업 알림 연결**을 누르면 켜 둔 AI 중 등록이 필요한 항목을 한 번에 검토하고 연결할 수 있습니다.
 - **알림 깜빡임**은 위젯과 트레이에 각각 설정할 수 있습니다. **작업 알림 소리**는 Windows 배너를 꺼도 작동합니다.
 
