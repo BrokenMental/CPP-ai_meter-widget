@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
+using Map = System.Collections.Generic.Dictionary<string,object>;
 
 // Only display fields are sent from this helper to the widget.
 static class Worker {
@@ -79,9 +80,13 @@ static class Worker {
     static extern IntPtr SendMessageTimeout(IntPtr window,uint message,IntPtr sender,ref CopyData data,
         uint flags,uint timeout,out UIntPtr result);
 
-    static string StringField(Dictionary<string,object> input,string name) {
+    static string StringField(Map input,string name) {
         object value;
-        return input.TryGetValue(name,out value)?value as string??"":"";
+        return input!=null && input.TryGetValue(name,out value)?value as string??"":"";
+    }
+    static Map ObjectField(Map input,string name) {
+        object value;
+        return input!=null && input.TryGetValue(name,out value)?value as Map:null;
     }
 
     static bool SendLine(IntPtr window,int kind,string line) {
@@ -198,7 +203,11 @@ static class Worker {
         switch(StringField(input,"hook_event_name")) {
         case "UserPromptSubmit": state="submit";break;
         case "PreModelRequest": state="work";break;
-        case "PermissionRequest": state="approval";break;
+        case "PermissionRequest":
+            // An automatic review needs no user action. Do not send "work" either:
+            // that could clear an unrelated pending question in the same turn.
+            if(AutomaticReview(input,stamp)) return null;
+            state="approval";break;
         case "PreToolUse":
         case "PostToolUse":
             if(StringField(input,"tool_name")!="request_user_input") return null;
@@ -216,6 +225,87 @@ static class Worker {
         }
         string session=StringField(input,"session_id"),turn=StringField(input,"turn_id");
         return StatusLine(input,state,session,turn,stamp,"Codex");
+    }
+
+    static bool AutomaticReview(Map input,long stamp) {
+        string tool=StringField(input,"tool_name");
+        string session=StringField(input,"session_id"),turn=StringField(input,"turn_id");
+        if((tool!="Bash" && tool!="apply_patch") || session.Length==0 || session.Length>128 ||
+           turn.Length==0 || turn.Length>128) return false;
+        // The hook runs asynchronously. Its process may start just before the
+        // reviewer writes task_started. Keep the original stamp for ordering.
+        try {
+            var request=DateTime.FromFileTimeUtc(stamp);
+            var today=request.ToLocalTime().Date;
+            var root=Environment.GetEnvironmentVariable("CODEX_HOME") ??
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".codex");
+            if(!Path.IsPathRooted(root) || root.StartsWith(@"\\")) return false;
+            var timer=Stopwatch.StartNew();
+            for(int attempt=0;attempt<2;attempt++) {
+                if(attempt!=0) System.Threading.Thread.Sleep(150);
+                foreach(var day in new[]{today,today.AddDays(-1)}) {
+                    var dir=new DirectoryInfo(Path.Combine(root,"sessions",day.ToString("yyyy/MM/dd",CultureInfo.InvariantCulture)));
+                    if(!dir.Exists || (dir.Attributes&FileAttributes.ReparsePoint)!=0) continue;
+                    // Open rollout files can retain their creation time as last-write time on Windows.
+                    foreach(var file in dir.EnumerateFiles("rollout-*.jsonl").OrderByDescending(f=>f.Name,StringComparer.Ordinal).Take(64)) {
+                        if(timer.ElapsedMilliseconds>500) return false;
+                        if((file.Attributes&FileAttributes.ReparsePoint)!=0) continue;
+                        try {
+                            using(var stream=file.Open(FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                                if(ReviewMatches(stream,session,turn,request)) return true;
+                        } catch(IOException) {} catch(UnauthorizedAccessException) {}
+                    }
+                }
+            }
+        } catch(IOException) {} catch(UnauthorizedAccessException) {} catch(ArgumentException) {}
+        return false;
+    }
+
+    static bool ReviewMatches(Stream stream,string session,string turn,DateTime request) {
+        // Never follow a path from the hook. Only inspect metadata for the
+        // requested parent session, then a bounded tail of its review file.
+        try {
+            var serializer=new JavaScriptSerializer();
+            using(var reader=new StreamReader(stream,Encoding.UTF8,true,4096,true)) {
+                var prefix=new char[2048];
+                int count=reader.ReadBlock(prefix,0,prefix.Length);
+                int end=Array.IndexOf(prefix,'\n',0,count);
+                string first=new string(prefix,0,end<0?count:end);
+                if(!first.Contains(session) || !first.Contains("\"parent_thread_id\"")) return false;
+                var header=new StringBuilder(first);
+                while(end<0) {
+                    if(header.Length>=65536) return false;
+                    int ch=reader.Read();
+                    if(ch<0) return false;
+                    if(ch=='\n') break;
+                    header.Append((char)ch);
+                }
+                var meta=serializer.Deserialize<Map>(header.ToString());
+                if(StringField(meta,"type")!="session_meta") return false;
+                var owner=ObjectField(meta,"payload");
+                if(StringField(owner,"session_id")!=session || StringField(owner,"parent_thread_id")!=session) return false;
+                var agent=ObjectField(ObjectField(owner,"source"),"subagent");
+                if(StringField(agent,"other")!="guardian") return false;
+            }
+            foreach(string line in Meter.TailLines(stream)) {
+                if(!line.Contains("\"task_started\"") && !line.Contains("\"task_complete\"") &&
+                   !line.Contains("\"turn_aborted\"")) continue;
+                var entry=serializer.Deserialize<Map>(line);
+                if(StringField(entry,"type")!="event_msg") continue;
+                var task=ObjectField(entry,"payload");
+                string type=StringField(task,"type");
+                if(type=="task_complete" || type=="turn_aborted") return false;
+                if(type!="task_started") continue;
+                var origin=ObjectField(task,"turn_attribution");
+                DateTimeOffset started;
+                return StringField(origin,"turn_trigger")=="guardian_review" &&
+                    StringField(origin,"parent_turn_id")==turn && StringField(task,"root_turn_id")==turn &&
+                    DateTimeOffset.TryParse(StringField(entry,"timestamp"),CultureInfo.InvariantCulture,
+                        DateTimeStyles.None,out started) && Math.Abs((started.UtcDateTime-request).TotalSeconds)<=2;
+            }
+        } catch(ArgumentException) {} catch(InvalidOperationException) {} catch(InvalidCastException) {}
+          catch(FormatException) {} catch(OverflowException) {}
+        return false;
     }
 
     static string StatusLine(Dictionary<string,object> input,string state,string session,string turn,long stamp,string provider) {

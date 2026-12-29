@@ -73,6 +73,59 @@ $hookInput['hook_event_name']='PostModelRequest'
 $hookInput['status']='failed'
 $hookInput['error']='synthetic error details'
 if((Convert-HookInput $hookInput 125) -cne "error`tsession-a`tturn-a`tProject`t125"){throw 'Codex error hook projection'}
+# Keep all review evidence synthetic and isolated from the user's Codex home.
+$oldCodexHome=$env:CODEX_HOME
+try {
+    $env:CODEX_HOME=Join-Path $previewDir ([guid]::NewGuid().ToString('N'))
+    $request=[datetime]::new(2026,12,29,0,0,1,[DateTimeKind]::Local)
+    $stamp=$request.ToFileTimeUtc()
+    $dir=New-Item -ItemType Directory -Force "$env:CODEX_HOME\sessions\2026\12\28"
+    $rollout=Join-Path $dir.FullName 'rollout-review.jsonl'
+    $permission=@{session_id='session-a';turn_id='turn-a';hook_event_name='PermissionRequest';tool_name='Bash'}
+    $meta=@{type='session_meta';payload=@{session_id='session-a';parent_thread_id='session-a'
+        source=@{subagent=@{other='guardian'}}}} | ConvertTo-Json -Depth 5 -Compress
+    $review=@{type='event_msg';timestamp=$request.ToUniversalTime().ToString('o');payload=@{
+        type='task_started';root_turn_id='turn-a';turn_attribution=@{turn_trigger='guardian_review';parent_turn_id='turn-a'}
+    }} | ConvertTo-Json -Depth 4 -Compress
+    $manual="approval`tsession-a`tturn-a`tCodex`t$stamp"
+    function Assert-ManualApproval([string]$reason) {
+        if((Convert-HookInput $permission $stamp) -cne $manual){throw "Missing approval for $reason"}
+    }
+    Assert-ManualApproval 'missing review'
+    $record="$meta`n$review`n"
+    foreach($invalid in @(
+        $record.Replace('session-a','session-b'),
+        $record.Replace('turn-a','turn-b'),
+        $record.Replace('"guardian"','"worker"'),
+        $record.Replace('guardian_review','user'),
+        $record.Replace('event_msg','response_item'),
+        "$meta`n{`"type`":`"task_started`"",
+        ($record+'{"type":"event_msg","payload":{"type":"task_complete"}}'),
+        ($record+'{"type":"event_msg","payload":{"type":"turn_aborted"}}'),
+        ($record+$review.Replace('turn-a','turn-b'))
+    )){
+        [IO.File]::WriteAllText($rollout,$invalid)
+        Assert-ManualApproval 'unrelated, damaged or ended review'
+    }
+    # Real metadata can exceed the prefix buffer. Ignore long unrelated records
+    # and incomplete writes after the newest review start.
+    $padded=$meta.Substring(0,$meta.Length-1)+',"padding":"'+('x'*20000)+'"}'
+    $message=@{type='response_item';text=('x'*40000)} | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($rollout,"$padded`n$review`n$message`n{")
+    foreach($offset in -3,3) {
+        if(!(Convert-HookInput $permission ($request.AddSeconds($offset).ToFileTimeUtc()))){throw 'Unrelated review time'}
+    }
+    $permission.tool_name='mcp__fixture__action'
+    Assert-ManualApproval 'other tool'
+    foreach($tool in 'Bash','apply_patch'){
+        $permission.tool_name=$tool
+        if($null -ne (Convert-HookInput $permission $stamp)){throw "Automatic review alerted for $tool"}
+    }
+    $permission.hook_event_name='PreToolUse'
+    $permission.tool_name='request_user_input'
+    if((Convert-HookInput $permission $stamp) -cne "input`tsession-a`tturn-a`tCodex`t$stamp"){throw 'Review hid user input'}
+    'Codex automatic review and manual approval fallback passed'
+} finally {$env:CODEX_HOME=$oldCodexHome}
 if($HooksOnly){'Hook registration and event parsing passed';return}
 $type=$assembly.GetType('Widget')
 $w=[Activator]::CreateInstance($type,$true)
