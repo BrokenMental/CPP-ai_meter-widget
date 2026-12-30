@@ -1,10 +1,11 @@
 # AI Meter Widget
 
 - [ ] **현재 PC 화면·조회 확인** — v1.5.1 파일 배치와 위젯 프로세스 실행은 확인했다. 사용자가 화면 표시와 필요한 AI 설정·조회 상태를 확인한다. [실행 기록](todo_logs/todo_log_2026-12-30.md#스마트-앱-컨트롤-해제-후-위젯-실행)
-- [x] **정식 배포 경로 선택** — 소스 라이선스 변경과 유료 인증서 구매 없이 배포할 Windows Store MSIX 경로를 선택했다. 무서명 직접 배포 ZIP 생성은 차단했다. [검토와 검증](todo_logs/todo_log_2026-12-30.md#공개-배포-서명-경로-검토와-무서명-zip-생성-차단)
+- [x] **정식 배포 경로 선택** — GitHub에서 ZIP을 직접 배포하는 방식을 유지한다. [무서명 ZIP 생성 차단](todo_logs/todo_log_2026-12-30.md#공개-배포-서명-경로-검토와-무서명-zip-생성-차단)도 유지한다.
+- [ ] **GitHub 배포용 코드 서명** — 기존 라이선스 조건을 유지하면서 무료로 쓸 수 있는 공개 신뢰 서명 수단을 확인하지 못했다. 해당 수단이 확보되면 EXE 두 개와 PowerShell 스크립트 두 개의 서명 및 타임스탬프를 검증한다. [검토 결과와 재개 조건](todo_logs/todo_log_2026-12-31.md#github-직접-배포와-store-서명-범위-확인)
 - [x] **Microsoft Store 개발자 등록** — [사용자가 등록 완료를 알렸다.](todo_logs/todo_log_2026-12-31.md#store-개발자-등록-완료와-앱-이름-예약-준비)
-- [ ] **앱 이름 예약과 식별자 확인** — Partner Center에서 MSIX 앱으로 `AI Meter Widget` 이름의 사용 가능 여부를 확인하고 예약한다. Product identity 화면에서 `Identity/Name`, `Identity/Publisher`, `Properties/PublisherDisplayName`을 확인한다.
-- [ ] **Store MSIX 출시 검증** — 시제품 MSIX의 패키징과 파일 해시는 확인했다. 실제 앱 식별자로 다시 패키징하고 Store 서명·심사, 실행 별칭과 알림 도우미, 기존 ZIP 설치와의 공존을 확인한 뒤 다운로드 링크를 전환한다. [준비 기록](todo_logs/todo_log_2026-12-30.md#store-msix-시제품과-도우미-경로-준비)
+- [ ] **보류 · 앱 이름 예약과 식별자 확인** — Store 배포를 다시 선택하면 Partner Center에서 MSIX 앱으로 `AI Meter Widget` 이름의 사용 가능 여부를 확인하고 예약한다. Product identity 화면에서 `Identity/Name`, `Identity/Publisher`, `Properties/PublisherDisplayName`을 확인한다.
+- [ ] **보류 · Store MSIX 출시 검증** — 시제품 MSIX의 패키징과 파일 해시는 확인했다. Store 배포 재개 시 실제 앱 식별자로 다시 패키징하고 Store 서명·심사, 실행 별칭과 알림 도우미, 기존 ZIP 설치와의 공존을 확인한다. [준비 기록](todo_logs/todo_log_2026-12-30.md#store-msix-시제품과-도우미-경로-준비)
 
 [공통 개발 사전 조회 방식 변경](todo_logs/todo_log_2026-12-20.md#공통-개발-사전-조회-방식-변경)
 

@@ -4,7 +4,7 @@ Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 �
 
 **[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.5.1 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.5.1)
 
-현재 v1.5.1 ZIP의 실행 파일은 디지털 서명이 없어 Windows 앱 제어 정책이 적용된 PC에서 실행이 차단될 수 있습니다. Microsoft Store용 MSIX 배포를 준비 중이며, Store 설치 링크는 게시와 검증을 마친 뒤 추가합니다.
+현재 GitHub에서 배포하는 v1.5.1 ZIP의 실행 파일은 디지털 서명이 없어 Windows 앱 제어 정책이 적용된 PC에서 실행이 차단될 수 있습니다.
 
 <p align="center">
   <a href="docs/readme/full.png"><img src="docs/readme/full.png" width="235" alt="기본 보기의 사용 한도와 초기화까지 남은 시간"></a>
