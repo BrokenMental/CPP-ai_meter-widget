@@ -2,7 +2,19 @@
 
 [AI Meter 사용 안내](../README.md)
 
-배포용 ZIP은 프로젝트 루트에서 `.\build.ps1 -Package`로 생성한다. 빌드와 테스트가 끝나면 두 실행 파일, Claude Code 연동 스크립트 `claude-status.ps1`과 PowerShell용 `codex-terminal.ps1`을 `bin\AiMeterWidget-win-x64.zip`에 담고 압축된 각 파일의 SHA-256을 빌드 결과와 비교한다. 검증이 끝나면 기존 ZIP을 `bin\build\previous.zip`에 한 개만 백업하고 새 ZIP으로 교체한다. 테스트 실행 파일과 리소스 중간 파일은 `bin\build`에 분리한다.
+## Microsoft Store MSIX 준비
+
+Windows SDK Build Tools 10.0.28000.3231의 MakeAppx를 `bin/msix-tools`에 준비하려면 `.\setup-msix-tools.ps1`을 실행한다. 스크립트는 공식 NuGet 패키지의 고정 SHA256과 Microsoft 서명된 MakeAppx의 해시·서명을 확인한다. `bin`은 Git에서 제외된다. Store 제출에 사용할 MSIX는 빌드·테스트가 끝난 `bin`의 네 파일과 기존 아이콘에서 만든 `assets/msix` 이미지를 넣어 아래처럼 만든다. `IdentityName`과 `Publisher`는 앱 이름을 예약한 뒤 Partner Center에 표시된 정확한 값을 사용한다. 이 스크립트는 **서명되지 않은 제출용 패키지**를 만들며, Store 심사 후 Microsoft가 서명한다. 현재의 예시 값으로 만든 MSIX를 공개 설치 파일로 배포하지 않는다.
+
+~~~powershell
+.\setup-msix-tools.ps1
+.\build.ps1
+.\build-msix.ps1 -IdentityName '<Partner Center Name>' -Publisher '<Partner Center Publisher>' -PublisherDisplayName '<publisher display name>' -Version '1.5.1.0'
+~~~
+
+MSIX에는 Win32 위젯과 Forms 도우미를 `runFullTrust` 앱으로 등록하고, 도우미에는 `AiMeterWidgetHook.exe` 실행 별칭을 선언한다. 패키지 업데이트 때 설치 폴더가 바뀌어도 AI 작업 알림 설정이 버전별 경로에 묶이지 않도록 Forms 도우미는 패키지 상태에서 `%LOCALAPPDATA%\Microsoft\WindowsApps`의 별칭을 사용한다. 실제 Store 서명본에서 별칭 활성화, Codex 등 외부 CLI의 호출, 알림, 업데이트, 기존 ZIP 설치와의 공존을 검증해야 한다. MSIX는 Windows용이며 macOS 실행 파일은 별도 구현이 필요하다.
+
+배포용 ZIP은 빌드·테스트 후 `bin`의 두 실행 파일과 두 PowerShell 스크립트를 승인된 방식으로 서명하고 타임스탬프를 받은 뒤 프로젝트 루트에서 `.\package-release.ps1`로 생성한다. 이 스크립트는 네 파일의 Authenticode 서명 상태, 타임스탬프, 동일한 서명 인증서를 확인한다. 검증에 실패하면 기존 ZIP을 교체하지 않는다. 통과하면 `bin\AiMeterWidget-win-x64.zip`에 담고 압축된 각 파일의 SHA-256을 서명된 빌드 결과와 비교한다. 검증이 끝나면 기존 ZIP을 `bin\build\previous.zip`에 한 개만 백업하고 새 ZIP으로 교체한다. 테스트 실행 파일과 리소스 중간 파일은 `bin\build`에 분리한다. `.\build.ps1 -Package`는 무서명 패키지 생성을 막기 위해 오류를 낸다. 서명 수단과 배포 채널이 정해지기 전에는 정식 ZIP을 만들 수 없다.
 
 기본 위젯은 C++ Win32로 구현했다. 트레이와 실행 파일용 아이콘은 `assets/AiMeterWidget.ico`에서 두 실행 파일에 포함한다. 아이콘 디자인을 수정할 때만 Windows PowerShell에서 `powershell.exe -STA -File .\assets\make-icon.ps1`을 실행한 뒤 다시 빌드한다. 실행에는 컴파일러가 필요 없다. 소스 빌드는 프로젝트 루트 PowerShell에서 진행한다. 최초 한 번 setup-compiler.ps1을 실행하면 [LLVM-MinGW 공식 배포본](https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202)을 bin 아래에 내려받아 SHA-256 검증 후 압축을 푼다. 시스템 PATH는 변경하지 않는다. 다시 빌드하기 전 실행 중인 위젯을 종료한다. 기존 버전만 빌드하려면 build.ps1에 -FormsOnly를 지정한다.
 

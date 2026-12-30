@@ -162,7 +162,7 @@ static class AiLauncher {
                 if(plan.Changed) Items.Add(Names[i]+"\n"+plan.FilePath);
             }
             installed=AlertHelper.Installed();
-            if(installed) Items.Add("알림 도우미\n"+AlertHelper.Target);
+            if(installed && !AlertHelper.Packaged) Items.Add("알림 도우미\n"+AlertHelper.Target);
         }
         internal void Apply() {
             AlertHelper.Locked(delegate {

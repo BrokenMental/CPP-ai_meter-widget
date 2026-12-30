@@ -4,6 +4,8 @@ Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 �
 
 **[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.5.1 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.5.1)
 
+현재 v1.5.1 ZIP의 실행 파일은 디지털 서명이 없어 Windows 앱 제어 정책이 적용된 PC에서 실행이 차단될 수 있습니다. Microsoft Store용 MSIX 배포를 준비 중이며, Store 설치 링크는 게시와 검증을 마친 뒤 추가합니다.
+
 <p align="center">
   <a href="docs/readme/full.png"><img src="docs/readme/full.png" width="235" alt="기본 보기의 사용 한도와 초기화까지 남은 시간"></a>
   <a href="docs/readme/mini.png"><img src="docs/readme/mini.png" width="195" alt="미니 보기의 모델별 잔여율"></a>
@@ -185,7 +187,7 @@ Codex와 Antigravity 외에 Claude Code, GitHub Copilot, OpenRouter, DeepSeek, �
 
 ## 빌드와 테스트
 
-프로젝트 루트에서 최초 한 번 `.\setup-compiler.ps1`을 실행합니다. 다시 빌드하기 전 실행 중인 위젯을 종료한 뒤 `.\build.ps1`을 실행하세요. 배포 ZIP은 `.\build.ps1 -Package`로 만듭니다. 정식 릴리스 준비 시 `Usage.cs`의 `CurrentRelease`와 버전 비교 테스트를 배포 태그에 맞춥니다.
+프로젝트 루트에서 최초 한 번 `.\setup-compiler.ps1`을 실행합니다. 다시 빌드하기 전 실행 중인 위젯을 종료한 뒤 `.\build.ps1`을 실행하세요. Microsoft Store용 MSIX 준비 방법은 [빌드 문서](docs/build.md#microsoft-store-msix-준비)를 참고하세요. 정식 릴리스 ZIP은 빌드 결과의 실행 파일과 스크립트를 서명한 뒤 `.\package-release.ps1`로 만듭니다. 무서명 파일은 배포 ZIP에 포함할 수 없습니다. 정식 릴리스 준비 시 `Usage.cs`의 `CurrentRelease`와 버전 비교 테스트를 배포 태그에 맞춥니다.
 
 `.\test-soak.ps1 -OutDir bin -Seconds 60 -Rounds 300`은 모의 위젯의 대기 상태와 보기 전환 두 구간을 측정합니다. 세 번 전환할 때마다 테스트 창에 절전·복귀 메시지를 보냅니다. 실제 PC는 절전 상태로 들어가지 않습니다.
 

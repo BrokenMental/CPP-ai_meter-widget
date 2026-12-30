@@ -2,7 +2,9 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 
 // Increase the revision whenever the installed relay changes, including between releases.
@@ -11,8 +13,21 @@ using System.Threading;
 
 static class AlertHelper {
     internal const string FileName="AiMeterWidget.Forms.exe";
-    internal static readonly string Target=Path.Combine(Meter.Home,"hooks",FileName);
+    internal const string PackageAlias="AiMeterWidgetHook.exe";
+    internal static readonly bool Packaged=HasPackageIdentity();
+    internal static readonly string Target=Packaged?
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Microsoft","WindowsApps",PackageAlias):
+        Path.Combine(Meter.Home,"hooks",FileName);
     static readonly string Source=typeof(AlertHelper).Assembly.Location;
+
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    static extern int GetCurrentPackageFullName(ref int length,StringBuilder name);
+    static bool HasPackageIdentity() {
+        try {
+            int length=0;
+            return GetCurrentPackageFullName(ref length,null)==122; // ERROR_INSUFFICIENT_BUFFER
+        } catch(EntryPointNotFoundException) {return false;}
+    }
 
     // Only this numeric code crosses the status pipe. Never forward exception text to the tray.
     internal enum Problem : byte { None, Busy, Locked, Denied, Full, Invalid, Other }
@@ -34,7 +49,9 @@ static class AlertHelper {
         case Problem.Locked:return "파일을 사용 중입니다. 작업이 끝나면 파일을 사용 중인 프로그램을 닫으세요.";
         case Problem.Denied:return "접근이 거부되었습니다. 폴더 쓰기 권한과 파일 잠금을 확인하세요.";
         case Problem.Full:return "저장 공간이 부족합니다. 디스크 여유 공간을 확보하세요.";
-        case Problem.Invalid:return "도우미 파일을 확인할 수 없습니다. 위젯 옆 원본과 설치 경로의 파일을 확인하세요.";
+        case Problem.Invalid:return Packaged?
+            "MSIX 작업 알림 실행 별칭을 확인하세요. Windows 설정의 앱 실행 별칭에서 AiMeterWidgetHook.exe를 켜세요.":
+            "도우미 파일을 확인할 수 없습니다. 위젯 옆 원본과 설치 경로의 파일을 확인하세요.";
         default:return "도우미 파일과 설치 폴더의 쓰기 권한을 확인하세요.";
         }
     }
@@ -67,11 +84,16 @@ static class AlertHelper {
         catch(DirectoryNotFoundException) {return false;}
     }
     internal static bool Installed() {
+        if(Packaged) return Exists();
         return Exists() && VersionOf(Target)!=null;
     }
 
     // Only the approved connection flow can create the first copy.
     internal static bool Install(bool allowCreate) {
+        if(Packaged) {
+            if(!Exists()) throw new FileNotFoundException("MSIX 실행 별칭을 확인하세요.",Target);
+            return false;
+        }
         bool exists=Exists();
         if(!exists && !allowCreate) return false;
         var version=VersionOf(Source);
@@ -89,15 +111,18 @@ static class AlertHelper {
         } finally {if(File.Exists(temp)) File.Delete(temp);}
     }
     internal static Problem UpdateInstalled() {
+        if(Packaged) return Exists()?Problem.None:Problem.Invalid;
         try {Locked(delegate {Install(false);});return Problem.None;}
         catch(Exception ex) {return Classify(ex);}
     }
     internal static void UndoCreation() {
+        if(Packaged) return;
         if(!Exists()) return;
         if(!Hash(Target).SequenceEqual(Hash(Source))) throw new IOException("도우미 파일이 변경되었습니다.");
         Uninstall();
     }
     internal static void Uninstall() {
+        if(Packaged) return;
         if(Installed() && !String.Equals(Source,Target,StringComparison.OrdinalIgnoreCase)) File.Delete(Target);
     }
 }

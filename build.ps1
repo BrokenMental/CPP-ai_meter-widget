@@ -1,7 +1,7 @@
 param([string]$OutDir='bin',[switch]$FormsOnly,[switch]$Package)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
-if ($FormsOnly -and $Package) {throw 'A package requires both executables'}
+if ($Package) {throw 'Unsigned builds cannot be packaged. Build, sign, then run .\package-release.ps1.'}
 $fx = "$env:windir\Microsoft.NET\Framework64\v4.0.30319"
 $buildDir=Join-Path $OutDir 'build'
 New-Item -ItemType Directory -Force $buildDir | Out-Null
@@ -31,28 +31,4 @@ if ($LASTEXITCODE) {throw "Widget tests failed"}
 & $compiler @flags -municode -mwindows native/widget.cpp "$buildDir\widget.res.o" -o "$OutDir\AiMeterWidget.exe" @libs
 if ($LASTEXITCODE) {throw "Native build failed"}
 Copy-Item -LiteralPath "$PSScriptRoot\codex-terminal.ps1" -Destination $OutDir -Force
-if ($Package) {
-    $files=@("$OutDir\AiMeterWidget.exe","$OutDir\AiMeterWidget.Forms.exe","$PSScriptRoot\claude-status.ps1","$OutDir\codex-terminal.ps1")
-    $target=Join-Path (Resolve-Path -LiteralPath $OutDir).Path 'AiMeterWidget-win-x64.zip'
-    $zip=Join-Path (Resolve-Path -LiteralPath $buildDir).Path 'package.zip'
-    Compress-Archive -LiteralPath $files -DestinationPath $zip -Force
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive=[IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zip).Path)
-    try {
-        if ($archive.Entries.Count -ne $files.Count) {throw 'Unexpected ZIP contents'}
-        foreach ($file in $files) {
-            $entry=$archive.GetEntry((Split-Path $file -Leaf))
-            $stream=$entry.Open()
-            try {
-                if ((Get-FileHash -InputStream $stream).Hash -ne (Get-FileHash -LiteralPath $file).Hash) {
-                    throw "ZIP verification failed for $file"
-                }
-            } finally {$stream.Dispose()}
-        }
-    } finally {$archive.Dispose()}
-    if (Test-Path -LiteralPath $target) {
-        $backup=Join-Path (Split-Path $target) 'build\previous.zip'
-        [IO.File]::Replace($zip,$target,$backup)
-    } else {[IO.File]::Move($zip,$target)}
-    Get-FileHash -LiteralPath $target
-}
+Copy-Item -LiteralPath "$PSScriptRoot\claude-status.ps1" -Destination $OutDir -Force
