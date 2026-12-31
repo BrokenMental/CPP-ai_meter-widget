@@ -2,9 +2,9 @@
 
 Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 시각, 크레딧 잔액을 확인합니다. 사용량을 조회할 때 모델에 프롬프트를 보내지 않습니다.
 
-**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.5.1 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.5.1)
+**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.5.2 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.5.2)
 
-현재 GitHub에서 배포하는 v1.5.1 ZIP의 실행 파일은 디지털 서명이 없어 Windows 앱 제어 정책이 적용된 PC에서 실행이 차단될 수 있습니다.
+**실행 전 주의** v1.5.2 ZIP의 실행 파일과 PowerShell 스크립트에는 디지털 서명이 없습니다. Windows 앱 제어 정책에 따라 실행이 차단될 수 있습니다. 릴리스 노트의 SHA-256으로 다운로드한 파일이 일치하는지 확인할 수 있습니다.
 
 <p align="center">
   <a href="docs/readme/full.png"><img src="docs/readme/full.png" width="235" alt="기본 보기의 사용 한도와 초기화까지 남은 시간"></a>
@@ -55,6 +55,11 @@ Codex, Claude Code, Antigravity, GitHub Copilot CLI를 지원합니다. 클릭 �
 
 <details>
 <summary>버전별 변경 내용</summary>
+
+## v1.5.2에서 달라진 점
+
+- [클릭 투과 모드](#클릭-투과와-테마)에서 마우스를 가까이 가져가면 카드가 점점 흐려져 뒤쪽 창이 보입니다. 마우스를 멀리 옮기면 원래 투명도로 돌아옵니다.
+- 메모리 표시를 꺼도 동작합니다. 설정 창을 열면 저장된 투명도를 확인하고 조절할 수 있습니다.
 
 ## v1.5.1에서 달라진 점
 
@@ -201,7 +206,7 @@ Codex와 Antigravity 외에 Claude Code, GitHub Copilot, OpenRouter, DeepSeek, �
 
 ## 빌드와 테스트
 
-프로젝트 루트에서 최초 한 번 `.\setup-compiler.ps1`을 실행합니다. 다시 빌드하기 전 실행 중인 위젯을 종료한 뒤 `.\build.ps1`을 실행하세요. Microsoft Store용 MSIX 준비 방법은 [빌드 문서](docs/build.md#microsoft-store-msix-준비)를 참고하세요. 정식 릴리스 ZIP은 빌드 결과의 실행 파일과 스크립트를 서명한 뒤 `.\package-release.ps1`로 만듭니다. 무서명 파일은 배포 ZIP에 포함할 수 없습니다. 정식 릴리스 준비 시 `Usage.cs`의 `CurrentRelease`와 버전 비교 테스트를 배포 태그에 맞춥니다.
+프로젝트 루트에서 최초 한 번 `.\setup-compiler.ps1`을 실행합니다. 다시 빌드하기 전 실행 중인 위젯을 종료한 뒤 `.\build.ps1`을 실행하세요. Microsoft Store용 MSIX 준비 방법은 [빌드 문서](docs/build.md#microsoft-store-msix-준비)를 참고하세요. 정식 릴리스 ZIP은 빌드 결과의 실행 파일과 스크립트를 서명한 뒤 `.\package-release.ps1`로 만듭니다. 이 스크립트는 무서명 파일을 거부합니다. v1.5.2는 이번에 한해 별도로 무서명 배포했습니다. 정식 릴리스 준비 시 `Usage.cs`의 `CurrentRelease`와 버전 비교 테스트를 배포 태그에 맞춥니다.
 
 `.\test-soak.ps1 -OutDir bin -Seconds 60 -Rounds 300`은 모의 위젯의 대기 상태와 보기 전환 두 구간을 측정합니다. 세 번 전환할 때마다 테스트 창에 절전·복귀 메시지를 보냅니다. 실제 PC는 절전 상태로 들어가지 않습니다.
 

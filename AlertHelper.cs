@@ -8,7 +8,7 @@ using System.Text;
 using System.Threading;
 
 // Increase the revision whenever the installed relay changes, including between releases.
-[assembly: AssemblyVersion("1.5.1.0")]
+[assembly: AssemblyVersion("1.5.2.0")]
 [assembly: AssemblyProduct("AI Meter Widget")]
 
 static class AlertHelper {
