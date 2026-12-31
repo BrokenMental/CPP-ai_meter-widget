@@ -211,3 +211,9 @@ Codex와 Antigravity 외에 Claude Code, GitHub Copilot, OpenRouter, DeepSeek, �
 `.\test-soak.ps1 -OutDir bin -Seconds 60 -Rounds 300`은 모의 위젯의 대기 상태와 보기 전환 두 구간을 측정합니다. 세 번 전환할 때마다 테스트 창에 절전·복귀 메시지를 보냅니다. 실제 PC는 절전 상태로 들어가지 않습니다.
 
 [빌드·검증 절차](docs/build.md) · [작업 목록](TODO.md) · [변경 및 측정 기록](todo_logs/) · [GitHub 저장소](https://github.com/BrokenMental/CPP-ai_meter-widget)
+
+## 반복 실행과 디스크 사용량
+
+1. 개발 전과 검증 직전에 저장소 전체와 `bin/`의 파일 수와 바이트 합계를 기록한다. 숨김 파일을 포함하고 `.git`과 링크는 제외한다. 공유 캐시와 가상 디스크는 별도로 표시한다.
+2. 저장소 루트에서 `bin\build\NativeTest.exe` 명령을 같은 조건으로 두 번 실행한다. 각 실행 후 같은 범위를 측정하고 새 경로가 계속 생기는지 확인한다. 다른 작업이 파일을 생성한다면 해당 출력도 따로 측정한다.
+3. 위젯이 켜져 있으면 설치 폴더를 덮어쓰지 않고 검사본만 실행한다. 새 `watch-test-*` 폴더가 종료 뒤 남는지 본다. 정리 전후 수치와 보존 이유, 재검증 결과는 날짜별 작업 로그에 남긴다.
