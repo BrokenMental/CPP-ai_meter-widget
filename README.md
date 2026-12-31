@@ -221,3 +221,7 @@ Codex와 Antigravity 외에 Claude Code, GitHub Copilot, OpenRouter, DeepSeek, �
 ## 위젯 변경 검증
 
 - 위젯 변경은 모의 응답과 변경 대상에 맞는 테스트를 사용한다.
+
+## 도구 활용 예시
+
+Windows 위젯 테스트와 모의 사용량 응답으로 한도·초기화 시각 표시를 검증한다. 실제 토큰이나 계정 로그를 예제로 쓰지 않는다.
