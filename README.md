@@ -2,7 +2,7 @@
 
 Windows에서 다른 창 위에 띄워 두고 AI별 남은 한도와 초기화 시각, 크레딧 잔액을 확인합니다. 사용량을 조회할 때 모델에 프롬프트를 보내지 않습니다.
 
-**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.5.2 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.5.2)
+**[Windows x64 최신 버전 다운로드](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/latest/download/AiMeterWidget-win-x64.zip)** · [v1.5.2 릴리스 노트](https://github.com/BrokenMental/CPP-ai_meter-widget/releases/tag/v1.5.2) · [개인정보처리방침](https://brokenmental.github.io/privacy-policy/ai-meter/)
 
 **실행 전 주의** v1.5.2 ZIP의 실행 파일과 PowerShell 스크립트에는 디지털 서명이 없습니다. Windows 앱 제어 정책에 따라 실행이 차단될 수 있습니다. 릴리스 노트의 SHA-256으로 다운로드한 파일이 일치하는지 확인할 수 있습니다.
 
