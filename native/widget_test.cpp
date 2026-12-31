@@ -930,6 +930,12 @@ static void testRowRefresh() {
         auto before=snapshot(0,top);
         auto initialTask=snapshot(top,top+taskHeight);
         auto initialMemory=snapshot(memoryTop(),height);
+        if(compact) {
+            setPointerDistance(distanceToCard(unit(-px(24)),height/2));
+            assert(frame.lastAlpha==135);
+            setPointerDistance(distanceToCard(width/2,height/2));
+            assert(frame.lastAlpha==15 && clickThrough());
+        }
         codexStatuses.front().received=GetTickCount64();
         refreshPulse();
         assert(widgetLevel==fullIntensity);
@@ -938,6 +944,11 @@ static void testRowRefresh() {
         proc(win,WM_TIMER,MemoryTimer,0);
         auto next=snapshot(memoryTop(),height);
         assert(next!=initialMemory && before==snapshot(0,top));
+        if(compact) {
+            assert(frame.lastAlpha==15);
+            setPointerDistance(distanceToCard(width+48,height));
+            assert(frame.lastAlpha==255);
+        }
         paintAll();
         assert(frame.copy(buffer.dc,full));
         assert(updated==snapshot(top,top+taskHeight) && next==snapshot(memoryTop(),height));
@@ -1361,6 +1372,25 @@ int main(int argc,char** argv) {
     setPassThrough(true);
     paintAll();
     assert(compactMini && !aiArrows() && header==0 && height==cardSize(sources[0])+14);
+    assert(!memoryHeight() && pointerInterval);
+    assert(distanceToCard(-18,-24)==30 && distanceToCard(width+18,height+24)==30);
+    assert(distanceToCard(width/2,-48)==48 && distanceToCard(width,height)==0);
+    setOpacity(40);
+    setPointerDistance(24);
+    assert(widgetOpacity()==84 && transparency==40);
+    setPointerDistance(0);
+    setOpacity(80);
+    assert(widgetOpacity()==15 && transparency==80);
+    setPointerDistance(500);
+    assert(widgetOpacity()==51);
+    setPointerDistance(0);
+    schedule.locked=true;
+    syncPointer();
+    assert(!pointerInterval && widgetOpacity()==51);
+    schedule.locked=false;
+    syncPointer();
+    assert(pointerInterval);
+    setOpacity(0);
     {
         INITCOMMONCONTROLSEX init{sizeof(init),ICC_WIN95_CLASSES};
         assert(InitCommonControlsEx(&init));
@@ -1379,19 +1409,18 @@ int main(int argc,char** argv) {
         }
         light=priorLight;
         memory.bytes=24*MiB;
-        assert(hoverInterval()==350);
         trackChipAt(memoryChipCenter(),memoryTop()+10,100);
-        assert(!chipTip && hoverInterval()==100);
+        assert(!chipTip && chipEntered==100);
         trackChipAt(memoryChipCenter(),memoryTop()+10,399);
         assert(!chipTip);
         trackChipAt(memoryChipCenter(),memoryTop()+10,400);
-        assert(chipTip && IsWindowVisible(chipTip) && clickThrough() && hoverInterval()==200);
+        assert(chipTip && IsWindowVisible(chipTip) && clickThrough());
         wchar_t title[180]{};
         GetWindowTextW(chipTip,title,180);
         assert(wstring(title).find(L"AI Meter Widget")!=wstring::npos && wstring(title).find(L"24.0 MB")!=wstring::npos);
         assert(wstring(title).find(L"100.0 MB")!=wstring::npos);
         trackChipAt(width/2,memoryTop()+10,700);
-        assert(!chipTip && !chipEntered && hoverInterval()==350);
+        assert(!chipTip && !chipEntered);
         memoryScope=MemoryScope::Off;
         layout();
         paintAll();
@@ -1443,7 +1472,9 @@ int main(int argc,char** argv) {
     assert(lines[1].countdown.find(L"5시간")!=wstring::npos && lines[2].countdown==L"—");
     assert(lines.back().y+24<=viewHeight);
     assert(followActivity(0));
+    setPointerDistance(0);
     setPassThrough(false);
+    assert(!pointerInterval && widgetOpacity()==255);
     assert(!compactMini && header==24 && footer==controlHeight && shown(0) && shown(1));
     DestroyWindow(win);
     win=owner;

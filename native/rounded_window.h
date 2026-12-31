@@ -88,6 +88,10 @@ struct RoundedWindow {
         if(opacity!=lastAlpha) dirty=full;
         if(!IntersectRect(&dirty,&full,&dirty)) return true;
         if(!copy(source,dirty)) return false;
+        return composite(hwnd,opacity,dirty);
+    }
+    // Opacity-only changes can reuse the premultiplied surface.
+    bool composite(HWND hwnd,BYTE opacity,RECT dirty) {
         POINT origin{};
         SIZE size{w,h};
         BLENDFUNCTION blend{AC_SRC_OVER,0,opacity,AC_SRC_ALPHA};

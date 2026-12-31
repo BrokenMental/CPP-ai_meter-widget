@@ -29,7 +29,7 @@ constexpr UINT Tray=WM_APP+1,SettingsReady=WM_APP+2,PassThroughChanged=WM_APP+3,
 HICON meterIcon(HINSTANCE app,int size) {
     return static_cast<HICON>(LoadImageW(app,MAKEINTRESOURCEW(101),IMAGE_ICON,size,size,LR_SHARED));
 }
-enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, MemoryHover, TaskClock, ResetTimer, CheckNetwork};
+enum Timer {Poll=1, Clock, Motion, ReadPipe, Cooldown, SaveConfig, ReadSettings, CheckWatches, ExpireAgy, CheckConsole, PulseTimer, FoldTasks, RestorePosition, MemoryTimer, PointerTimer, TaskClock, ResetTimer, CheckNetwork};
 enum Action {Settings=1, Refresh, Hide, Exit, TogglePassThrough, ShowWidget, ConnectAi=8, MemoryView, UsageView, ToggleResets, ReleasePage};
 ResetAlerts resetAlerts;
 bool resetsEnabled=true;
@@ -546,7 +546,21 @@ void applyRegion() {
     auto region=widgetRegion();
     if(!SetWindowRgn(win,region,TRUE)) DeleteObject(region);
 }
-BYTE widgetOpacity() {return BYTE((100-transparency)*255/100);}
+constexpr int fadeRange=48,nearAlpha=15;
+int pointerDistance=fadeRange;
+BYTE widgetOpacity() {
+    int normal=(100-transparency)*255/100;
+    return BYTE(nearAlpha+MulDiv(normal-nearAlpha,pointerDistance,fadeRange));
+}
+void setPointerDistance(int distance) {
+    auto previous=widgetOpacity();
+    pointerDistance=min(distance,fadeRange);
+    auto alpha=widgetOpacity();
+    if(alpha==previous) return;
+    if(useRegion) SetLayeredWindowAttributes(win,0,alpha,LWA_ALPHA);
+    else if(frame.lastAlpha<0 || frame.w!=px(width) || frame.h!=px(height) ||
+            !frame.composite(win,alpha,{0,0,frame.w,frame.h})) invalidate();
+}
 void present(RECT area) {
     if(!useRegion) {
         if(frame.show(win,buffer.dc,buffer.w,buffer.h,px(16),widgetOpacity(),area)) return;
@@ -1487,8 +1501,7 @@ void refreshMemory(bool periodic=false) {
         } else invalidate();
     }
 }
-// A transparent window receives no mouse moves. Track only the chip, without
-// intercepting clicks or activating the window below the pointer.
+// Track the chip without intercepting clicks or activating another window.
 HWND chipTip=nullptr;
 TOOLINFOW chipInfo{};
 wstring chipText;
@@ -1525,27 +1538,43 @@ void trackChipAt(int x,int y,ULONGLONG now) {
     SendMessageW(chipTip,TTM_TRACKPOSITION,0,MAKELPARAM(anchor.x,anchor.y));
     SendMessageW(chipTip,TTM_TRACKACTIVATE,TRUE,LPARAM(&chipInfo));
 }
-constexpr UINT idleHoverMs=350;
-UINT hoverInterval() {return chipTip?200:chipEntered?100:idleHoverMs;}
-void trackChipTip() {
-    if(!compactMini || !tip || !memoryHeight() || schedule.paused()) return;
-    auto previous=hoverInterval();
+int distanceToCard(int x,int y) {
+    int dx=max({0,-x,x-width}),dy=max({0,-y,y-height});
+    return int(std::round(std::hypot(dx,dy)));
+}
+UINT pointerInterval=0;
+void syncPointer() {
+    // Click-through windows get no WM_MOUSEMOVE. Poll faster near the card
+    // and only use the shortest interval while crossing the fade range.
+    bool active=compactMini && !schedule.paused();
+    UINT interval=active?125:0;
     POINT p;
-    if(GetCursorPos(&p) && ScreenToClient(win,&p)) trackChipAt(unit(p.x),unit(p.y),GetTickCount64());
-    else hideChipTip();
-    if(previous!=hoverInterval()) SetTimer(win,MemoryHover,hoverInterval(),nullptr);
+    if(active && IsWindowEnabled(win) && GetCursorPos(&p) && ScreenToClient(win,&p)) {
+        int x=unit(p.x),y=unit(p.y),distance=distanceToCard(x,y);
+        if(distance<160) interval=distance<fadeRange && distance!=pointerDistance?16:50;
+        setPointerDistance(distance);
+        trackChipAt(x,y,GetTickCount64());
+    } else {
+        setPointerDistance(fadeRange);
+        hideChipTip();
+    }
+    if(interval==pointerInterval) return;
+    if(!interval) KillTimer(win,PointerTimer);
+    else if(!SetTimer(win,PointerTimer,interval,nullptr)) {
+        setPointerDistance(fadeRange);
+        return;
+    }
+    pointerInterval=interval;
 }
 void syncMemory() {
     if(memoryScope!=MemoryScope::Widget || schedule.paused()) helpers.reset();
     if(schedule.paused() || (!memoryWindow && memoryScope!=MemoryScope::AI)) nodeCache.items.clear();
     KillTimer(win,MemoryTimer);
-    KillTimer(win,MemoryHover);
     hideChipTip();
     if(!memoryHeight() || schedule.paused()) memoryHold={};
     if(!schedule.locked && !schedule.suspended && (memoryWindow || (memoryHeight() && !schedule.hidden))) {
         refreshMemory();
         if(!testing || memoryWindow) SetTimer(win,MemoryTimer,sampleMs,nullptr);
-        if(memoryHeight() && !schedule.hidden && compactMini && tip) SetTimer(win,MemoryHover,idleHoverMs,nullptr);
     }
 }
 // Panels can stay on another screen when the widget moves. Only exchange
@@ -2059,6 +2088,7 @@ void pauseOrResume() {
     else checkNetwork();
     syncTaskClock();
     syncMemory();
+    syncPointer();
     refreshPulse();
     updateWatches();
     syncRefresh();
@@ -2275,6 +2305,7 @@ void setPassThrough(bool enabled) {
     if(applyPassThrough(enabled)) {
         layout();
         syncMemory();
+        syncPointer();
         save();
         UpdateWindow(win);
         if(activeMenu) CheckMenuItem(activeMenu,TogglePassThrough,MF_BYCOMMAND|(enabled?MF_CHECKED:MF_UNCHECKED));
@@ -2797,7 +2828,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
             else if(taskTicking && taskTimeVisible(summary)) refreshTaskRow();
             return 0;
         }
-        if(wp==MemoryHover) {trackChipTip();return 0;}
+        if(wp==PointerTimer) {syncPointer();return 0;}
         if(wp==MemoryTimer) {refreshMemory(true);return 0;}
         if(wp==RestorePosition) {
             KillTimer(win,RestorePosition);
@@ -3087,6 +3118,7 @@ int WINAPI wWinMain(HINSTANCE app,HINSTANCE,PWSTR args,int) {
     if(!testing) {network.start(win);checkNetwork();}
     ShowWindow(win,SW_SHOWNOACTIVATE);
     syncMemory();
+    syncPointer();
     updateWatches();
     armPoll();
     checkAlertMotion();
