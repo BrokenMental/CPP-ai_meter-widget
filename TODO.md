@@ -23,6 +23,8 @@
 
 ## 다음 작업 — 사용량 통계와 알림 개선
 
+- [ ] **사전 검토 · 사용량 숫자와 알림 가독성** — PC 화면을 확인할 때 [NumberFlow](https://github.com/BrokenMental/dev-root-base/blob/29a0c31ec88c0cc62e22c02c614a31eba300554a/dev-knowledge-base/production-tools.md#화면-디자인과-입력-반응-참고-자료)의 자릿수 전환을 참고해 현재 Windows 표시와 고정 폭 숫자를 비교한다. 100%→99%와 초기화 직전·직후에 창 너비와 숫자가 흔들리지 않고, 색 없이도 잔량과 조회 실패가 구별되는지 본다. [검토 기록](todo_logs/todo_log_2027-01-02.md#개발-도구-사전-검토-항목-추가)
+
 무료로 진행할 수 있는 범위에서 아래 항목을 검토한다. [등록 기록](todo_logs/todo_log_2026-12-17.md#사용량-통계와-알림-등-후속-작업-9건-등록)
 
 **우선 진행**
